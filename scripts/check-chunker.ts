@@ -1,7 +1,7 @@
 // Self-check for chunkText (src/lib/rag/ingest.ts). No API keys or services needed.
 // Run: npx tsx scripts/check-chunker.ts
 import assert from "node:assert";
-import { chunkText } from "../src/lib/rag/ingest.ts";
+import { chunkText } from "../src/lib/rag/ingest";
 
 const short = "Para one.\n\nPara two.";
 const s1 = chunkText(short, 1500);

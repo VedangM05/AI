@@ -6,7 +6,6 @@ export interface ChunkPayload {
   chunkIndex: number;
   text: string;
   type: "text" | "image-caption";
-  [key: string]: unknown;
 }
 
 export interface ScoredChunk {
@@ -50,7 +49,11 @@ export async function upsertChunks(
   await ensureCollection();
   await getClient().upsert(COLLECTION_NAME, {
     wait: true,
-    points: points.map((p) => ({ id: p.id, vector: p.vector, payload: p.payload })),
+    points: points.map((p) => ({
+      id: p.id,
+      vector: p.vector,
+      payload: p.payload as unknown as Record<string, unknown>,
+    })),
   });
 }
 

@@ -16,7 +16,3 @@ function getEmbedder(): OpenAIEmbeddings {
 export function embedTexts(texts: string[]): Promise<number[][]> {
   return getEmbedder().embedDocuments(texts);
 }
-
-export function embedText(text: string): Promise<number[]> {
-  return getEmbedder().embedQuery(text);
-}

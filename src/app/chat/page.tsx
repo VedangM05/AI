@@ -16,10 +16,8 @@ export default function ChatPage() {
       timestamp: new Date(),
     },
   ]);
-  const [expandedExperts, setExpandedExperts] = useState<Set<number>>(new Set());
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [currentExpert, setCurrentExpert] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
