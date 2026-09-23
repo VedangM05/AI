@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { PDFParse } from "pdf-parse";
 import { HumanMessage } from "@langchain/core/messages";
 import { createLLM } from "../llm";
-import { embedTexts } from "./embeddings";
+import { embedDocuments } from "./embeddings";
 import { upsertChunks, ChunkPayload } from "./vectorstore";
 
 const IMAGE_MIME: Record<string, string> = {
@@ -98,6 +98,7 @@ export interface IngestResult {
   source: string;
   type: "text" | "image-caption";
   chunksUpserted: number;
+  embeddingProvider?: "gemini" | "cohere";
 }
 
 export async function ingestBuffer(buffer: Buffer, filename: string): Promise<IngestResult> {
@@ -121,15 +122,15 @@ export async function ingestBuffer(buffer: Buffer, filename: string): Promise<In
     return { source: filename, type, chunksUpserted: 0 };
   }
 
-  const vectors = await embedTexts(chunks);
+  const { vectors, provider } = await embedDocuments(chunks);
   const points = chunks.map((text, i) => ({
     id: randomUUID(),
     vector: vectors[i],
     payload: { source: filename, chunkIndex: i, text, type } satisfies ChunkPayload,
   }));
 
-  await upsertChunks(points);
-  return { source: filename, type, chunksUpserted: points.length };
+  await upsertChunks(provider, points);
+  return { source: filename, type, chunksUpserted: points.length, embeddingProvider: provider };
 }
 
 async function walkFiles(dir: string): Promise<string[]> {

@@ -37,6 +37,10 @@ is planned as Phase 3 (not built yet — see status below).
      URL and API key instead.
    - `OPENAI_API_KEY` is optional — only used if you pick `"openai"` as a chat
      provider (see `src/lib/llm.ts`); not required for RAG.
+   - `COHERE_API_KEY` is optional but recommended — a free trial key
+     ([dashboard.cohere.com](https://dashboard.cohere.com)) used as a fallback when
+     Gemini's embedding rate limit trips. See "Embedding fallback" below for how
+     this affects retrieval.
 
 2. Install dependencies and run the dev server:
    ```bash
@@ -79,8 +83,10 @@ User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts 
 
 - `src/lib/rag/ingest.ts` — PDF text extraction (`pdf-parse`) and image captioning
   (Gemini vision), paragraph-based chunking.
-- `src/lib/rag/embeddings.ts` — wraps Gemini's `gemini-embedding-001`.
-- `src/lib/rag/vectorstore.ts` — Qdrant client, collection setup, upsert, top-k query.
+- `src/lib/rag/embeddings.ts` — wraps Gemini's `gemini-embedding-001`, with a
+  Cohere `embed-english-v3.0` fallback (see "Embedding fallback" below).
+- `src/lib/rag/vectorstore.ts` — Qdrant client, collection setup, upsert, top-k
+  query. One collection per embedding provider (see below).
 - `src/lib/rag/retrieve.ts` / `src/lib/rag/generate.ts` — query embedding + retrieval,
   and grounded-prompt generation via the shared multi-provider `createLLM()` factory
   (`src/lib/llm.ts`, supports Groq/OpenAI/Gemini/Ollama).
@@ -88,6 +94,27 @@ User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts 
   what `/api/chat` invokes.
 - `src/app/chat/page.tsx` — shadcn/ui chat interface (message list, citation
   collapsibles, upload sheet).
+
+## Embedding fallback
+
+Gemini's free-tier embedding rate limit is low enough to trip during normal use
+(e.g. ingesting a document, then immediately asking a question). Two mitigations:
+
+- **Self-throttling**: `embeddings.ts` spaces out its own Gemini calls by at least
+  4s, so we don't trip a limit we could avoid by just being slower.
+- **Cohere fallback**: if a Gemini embedding call still fails, it falls back to
+  Cohere's `embed-english-v3.0` (set `COHERE_API_KEY` to enable this).
+
+Gemini (3072-dim) and Cohere (1024-dim) embeddings are different vector spaces —
+mixing them in one Qdrant collection would make similarity search silently return
+garbage instead of erroring, which is worse than the rate limit it would "fix".
+So each provider gets its own collection (`council_of_ai_corpus` for Gemini,
+`council_of_ai_corpus_cohere` for Cohere), and ingestion/retrieval always use both
+sides of the *same* provider for a given operation. The honest limitation: if
+Gemini is down at query time but a document was only ever ingested via Gemini
+(the common case), that query won't find it — Cohere's collection only has
+whatever was ingested while Gemini was *also* down. `IngestResult.embeddingProvider`
+tells you which provider a given `/api/ingest` call actually used.
 
 ## Troubleshooting
 

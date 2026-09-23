@@ -1,5 +1,5 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
-import { EMBEDDING_DIM } from "./embeddings";
+import { EMBEDDING_DIMS, EmbeddingProvider } from "./embeddings";
 
 export interface ChunkPayload {
   source: string;
@@ -13,7 +13,14 @@ export interface ScoredChunk {
   payload: ChunkPayload;
 }
 
-const COLLECTION_NAME = process.env.QDRANT_COLLECTION || "council_of_ai_corpus";
+const BASE_COLLECTION_NAME = process.env.QDRANT_COLLECTION || "council_of_ai_corpus";
+
+// Gemini and Cohere embeddings live in different vector spaces (different models,
+// different dimensions); mixing them in one collection would make similarity
+// search silently meaningless. Each provider gets its own collection instead.
+function collectionName(provider: EmbeddingProvider): string {
+  return provider === "gemini" ? BASE_COLLECTION_NAME : `${BASE_COLLECTION_NAME}_${provider}`;
+}
 
 let client: QdrantClient | null = null;
 function getClient(): QdrantClient {
@@ -26,28 +33,32 @@ function getClient(): QdrantClient {
   return client;
 }
 
-let collectionReady: Promise<void> | null = null;
-function ensureCollection(): Promise<void> {
-  if (!collectionReady) {
-    collectionReady = (async () => {
+const collectionsReady = new Map<EmbeddingProvider, Promise<void>>();
+function ensureCollection(provider: EmbeddingProvider): Promise<void> {
+  let ready = collectionsReady.get(provider);
+  if (!ready) {
+    ready = (async () => {
       const qdrant = getClient();
-      const { exists } = await qdrant.collectionExists(COLLECTION_NAME);
+      const name = collectionName(provider);
+      const { exists } = await qdrant.collectionExists(name);
       if (!exists) {
-        await qdrant.createCollection(COLLECTION_NAME, {
-          vectors: { size: EMBEDDING_DIM, distance: "Cosine" },
+        await qdrant.createCollection(name, {
+          vectors: { size: EMBEDDING_DIMS[provider], distance: "Cosine" },
         });
       }
     })();
+    collectionsReady.set(provider, ready);
   }
-  return collectionReady;
+  return ready;
 }
 
 export async function upsertChunks(
+  provider: EmbeddingProvider,
   points: { id: string; vector: number[]; payload: ChunkPayload }[]
 ): Promise<void> {
   if (points.length === 0) return;
-  await ensureCollection();
-  await getClient().upsert(COLLECTION_NAME, {
+  await ensureCollection(provider);
+  await getClient().upsert(collectionName(provider), {
     wait: true,
     points: points.map((p) => ({
       id: p.id,
@@ -57,9 +68,13 @@ export async function upsertChunks(
   });
 }
 
-export async function queryTopK(vector: number[], k = 5): Promise<ScoredChunk[]> {
-  await ensureCollection();
-  const result = await getClient().query(COLLECTION_NAME, {
+export async function queryTopK(
+  provider: EmbeddingProvider,
+  vector: number[],
+  k = 5
+): Promise<ScoredChunk[]> {
+  await ensureCollection(provider);
+  const result = await getClient().query(collectionName(provider), {
     query: vector,
     limit: k,
     with_payload: true,

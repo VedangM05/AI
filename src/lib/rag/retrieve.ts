@@ -1,7 +1,7 @@
-import { embedText } from "./embeddings";
+import { embedQuery } from "./embeddings";
 import { queryTopK, ScoredChunk } from "./vectorstore";
 
 export async function retrieve(query: string, k = 5): Promise<ScoredChunk[]> {
-  const vector = await embedText(query);
-  return queryTopK(vector, k);
+  const { vector, provider } = await embedQuery(query);
+  return queryTopK(provider, vector, k);
 }
