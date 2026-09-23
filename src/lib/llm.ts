@@ -36,7 +36,7 @@ export function createLLM(config: ProviderConfig): BaseChatModel {
     case "gemini":
       return new ChatGoogleGenerativeAI({
         apiKey: config.apiKey || process.env.GOOGLE_API_KEY,
-        model: config.model || "gemini-pro",
+        model: config.model || "gemini-3.6-flash",
         temperature,
       });
 

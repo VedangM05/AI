@@ -77,7 +77,7 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
 // Captions the image with a vision-capable LLM instead of a separate CLIP pipeline,
 // so the caption can be embedded with the same text embedding model as everything else.
 async function captionImage(buffer: Buffer, mimeType: string): Promise<string> {
-  const llm = createLLM({ type: "openai", model: "gpt-4o-mini", temperature: 0.2 });
+  const llm = createLLM({ type: "gemini", model: "gemini-3.6-flash", temperature: 0.2 });
   const message = new HumanMessage({
     content: [
       {

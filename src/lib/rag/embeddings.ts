@@ -1,13 +1,13 @@
-import { OpenAIEmbeddings } from "@langchain/openai";
+import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 
-export const EMBEDDING_DIM = 1536; // text-embedding-3-small
+export const EMBEDDING_DIM = 3072; // gemini-embedding-001
 
-let embedder: OpenAIEmbeddings | null = null;
-function getEmbedder(): OpenAIEmbeddings {
+let embedder: GoogleGenerativeAIEmbeddings | null = null;
+function getEmbedder(): GoogleGenerativeAIEmbeddings {
   if (!embedder) {
-    embedder = new OpenAIEmbeddings({
-      apiKey: process.env.OPENAI_API_KEY,
-      model: "text-embedding-3-small",
+    embedder = new GoogleGenerativeAIEmbeddings({
+      apiKey: process.env.GOOGLE_API_KEY,
+      model: "gemini-embedding-001",
     });
   }
   return embedder;

@@ -26,9 +26,10 @@ into `/api/chat` yet — see the phase notes below for what's stubbed.
 ### Setup
 
 1. Copy `.env.local.example` to `.env.local` and fill in:
-   - `OPENAI_API_KEY` — required for RAG. Used for `text-embedding-3-small` embeddings
-     and for `gpt-4o-mini` image captioning at ingestion time (images aren't embedded
-     directly; they're captioned, then the caption is embedded like any other text).
+   - `GOOGLE_API_KEY` — required for RAG (free tier). Used for `gemini-embedding-001`
+     embeddings and for `gemini-3.6-flash` image captioning at ingestion time (images
+     aren't embedded directly; they're captioned, then the caption is embedded like
+     any other text). No OpenAI key needed for RAG.
    - `QDRANT_URL` / `QDRANT_API_KEY` — a Qdrant vector store. For local dev:
      ```bash
      docker run -p 6333:6333 qdrant/qdrant
