@@ -22,7 +22,7 @@ export function createLLM(config: ProviderConfig): BaseChatModel {
     case "groq":
       return new ChatGroq({
         apiKey: config.apiKey || process.env.GROQ_API_KEY,
-        model: config.model || "llama-3.1-8b-instant",
+        model: config.model || "openai/gpt-oss-120b",
         temperature,
       });
 

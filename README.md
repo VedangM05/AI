@@ -1,195 +1,106 @@
-# Panel of Experts Chatbot
+# Council of AI
 
-A sophisticated AI chatbot powered by multiple AI providers (Groq, OpenAI, Google Gemini, Ollama) and LangGraph that uses a "Panel of Experts" (Mixture of Agents) approach to provide comprehensive, multi-perspective responses.
+A multimodal Retrieval-Augmented Generation chatbot: ingest PDFs and images into a
+vector store, then ask questions that are answered strictly from retrieved evidence,
+with sources cited under every answer. A hallucination-detection/verification layer
+is planned as Phase 3 (not built yet — see status below).
 
-## Features
+## Status
 
-- **Panel of Experts**: Four specialized AI experts provide different perspectives:
-  - **Technical Expert**: Software engineering, programming, architecture
-  - **Creative Expert**: Ideation, design thinking, innovative solutions
-  - **Analytical Expert**: Data analysis, logical reasoning, strategic thinking
-  - **Communication Expert**: Clear communication, documentation, user engagement
+- **Phase 1 — Ingestion**: done. PDFs are parsed and chunked; images are captioned by
+  a vision LLM and the caption is embedded like any other text. `/api/ingest` upserts
+  into Qdrant.
+- **Phase 2 — Grounded generation**: done. `/api/chat` retrieves top-k evidence for
+  the question and generates an answer that cites which chunks it used, refusing to
+  answer when the corpus doesn't cover the question. The chat UI (`/chat`) is built
+  with shadcn/ui: a citation list expands under each answer, and a knowledge-base
+  upload sheet ingests files without leaving the page.
+- **Phase 3 — Verification**: not started. Answers are grounded by prompt instruction
+  only; there's no separate claim-decomposition/entailment check yet, so a wrong
+  refusal or an overlooked hallucination is still possible.
 
-- **Response Synthesis**: A synthesis agent combines expert perspectives into a cohesive, comprehensive answer
-
-- **State Management**: LangGraph with checkpointing for conversation persistence
-
-- **Modern UI**: Beautiful, responsive interface with expandable expert views
-
-## Multimodal RAG (in progress)
-
-This project is being extended into a multimodal Retrieval-Augmented Generation system
-with a hallucination-detection layer. Phase 1 (document/image ingestion into a vector
-store) has landed; retrieval-grounded generation and claim verification are not wired
-into `/api/chat` yet — see the phase notes below for what's stubbed.
-
-### Setup
+## Setup
 
 1. Copy `.env.local.example` to `.env.local` and fill in:
-   - `GOOGLE_API_KEY` — required for RAG (free tier). Used for `gemini-embedding-001`
-     embeddings and for `gemini-3.6-flash` image captioning at ingestion time (images
-     aren't embedded directly; they're captioned, then the caption is embedded like
-     any other text). No OpenAI key needed for RAG.
+   - `GROQ_API_KEY` — chat generation (free tier). Get one at
+     [console.groq.com](https://console.groq.com).
+   - `GOOGLE_API_KEY` — embeddings + image captioning (free tier). Get one at
+     [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey). Uses
+     `gemini-embedding-001` for embeddings and `gemini-3.6-flash` for vision
+     captioning at ingestion time (images aren't embedded directly; they're
+     captioned, then the caption is embedded like any other text).
    - `QDRANT_URL` / `QDRANT_API_KEY` — a Qdrant vector store. For local dev:
      ```bash
-     docker run -p 6333:6333 qdrant/qdrant
+     docker run -d -p 6333:6333 --name qdrant qdrant/qdrant
      ```
      and leave `QDRANT_URL=http://localhost:6333`. For Qdrant Cloud, use your cluster
      URL and API key instead.
+   - `OPENAI_API_KEY` is optional — only used if you pick `"openai"` as a chat
+     provider (see `src/lib/llm.ts`); not required for RAG.
 
-2. Drop PDFs and images into `/corpus` at the repo root (its contents are gitignored;
-   the folder itself is tracked).
+2. Install dependencies and run the dev server:
+   ```bash
+   npm install
+   npm run dev
+   ```
+   Open [http://localhost:3000/chat](http://localhost:3000/chat).
 
-3. Ingest the corpus:
+3. Ingest a document. Either drop PDFs/images into `/corpus` at the repo root (its
+   contents are gitignored; the folder itself is tracked) and ingest the whole
+   folder:
    ```bash
    curl -X POST http://localhost:3000/api/ingest
    ```
-   Or ingest a single uploaded file instead of the whole folder:
+   or use the "Add to knowledge base" button in the chat UI, or upload a single file
+   directly:
    ```bash
    curl -X POST http://localhost:3000/api/ingest -F "file=@/path/to/doc.pdf"
    ```
-   Either call returns a summary of files processed and chunks upserted into Qdrant.
 
-4. Sanity-check the paragraph chunker without any API keys or services:
-   ```bash
-   npx tsx scripts/check-chunker.ts
-   ```
+4. Ask a question in the chat UI. An answer grounded in the corpus cites its sources
+   under an expandable "N sources" toggle; a question the corpus doesn't cover gets a
+   plain "I don't know" instead of an invented answer.
 
-## Prerequisites
-
-1. **API Keys**: Get API keys for at least one of the following providers:
-   - **Groq**: Get your API key from [https://console.groq.com](https://console.groq.com)
-   - **OpenAI**: Get your API key from [https://platform.openai.com](https://platform.openai.com)
-   - **Google Gemini**: Get your API key from [https://aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
-   - **Ollama** (optional): Download from [https://ollama.ai](https://ollama.ai) if you want to use local models
-
-2. **Node.js**: Version 18 or higher
-
-## Installation
-
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd groq-agent
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Configure environment variables:
-   Create a `.env.local` file:
-   ```env
-   # At least one of these is required
-   GROQ_API_KEY=your_groq_api_key
-   OPENAI_API_KEY=your_openai_api_key
-   GOOGLE_API_KEY=your_google_api_key
-   
-   # Optional: For Ollama local models
-   OLLAMA_BASE_URL=http://localhost:11434
-   ```
-
-## Running the Application
-
-1. Start the development server:
-   ```bash
-   npm run dev
-   ```
-
-2. Open [http://localhost:3000/chat](http://localhost:3000/chat) in your browser
-
-**Note**: The default configuration uses:
-- **Technical Expert**: Groq (llama-3.1-8b-instant)
-- **Creative Expert**: OpenAI (gpt-4o-mini)
-- **Analytical Expert**: Google Gemini (gemini-pro)
-- **Communication Expert**: Groq (llama-3.1-70b-versatile)
-- **Synthesis Agent**: Google Gemini (gemini-pro)
-
-## How It Works
-
-1. **User Query**: When you send a message, it's sent to all four expert agents
-2. **Expert Analysis**: Each expert provides their specialized perspective
-3. **Synthesis**: A synthesis agent combines all expert responses into a comprehensive answer
-4. **Display**: The synthesized response is shown, with an option to view individual expert perspectives
+Sanity-check the paragraph chunker without any API keys or services:
+```bash
+npx tsx scripts/check-chunker.ts
+```
 
 ## Architecture
 
-- **LangGraph**: Orchestrates the expert agents and manages conversation state
-- **Checkpointing**: Maintains conversation history across requests using thread IDs
-- **Multiple AI Providers**: Each expert can use a different AI provider (Groq, OpenAI, Google Gemini, Ollama)
-- **Flexible Configuration**: Easily customize which provider each expert uses
-
-## Expert Specializations
-
-### Technical Expert
-- Software engineering best practices
-- Code examples and implementation details
-- System architecture recommendations
-- Performance optimization
-- Troubleshooting approaches
-
-### Creative Expert
-- Innovative ideas and solutions
-- User experience perspectives
-- Design thinking
-- Storytelling approaches
-- Human-centered design
-
-### Analytical Expert
-- Structured analysis
-- Data-driven insights
-- Risk assessment
-- Strategic planning
-- Critical evaluation
-
-### Communication Expert
-- Clear explanations
-- Documentation strategies
-- User-friendly language
-- Communication best practices
-- Accessibility considerations
-
-## Customization
-
-You can customize the experts by editing `src/lib/panel-of-experts.ts`:
-- Modify expert system prompts
-- Add or remove experts
-- Change which AI provider each expert uses
-- Adjust model parameters and temperatures
-- Customize the synthesis approach
-
-### Changing Provider Configuration
-
-You can pass a custom provider configuration when creating the graph, or modify the `DEFAULT_PROVIDER_CONFIG` in `panel-of-experts.ts`:
-
-```typescript
-const customConfig: ExpertProviderConfig = {
-  TECHNICAL: { type: "groq", model: "llama-3.1-8b-instant" },
-  CREATIVE: { type: "openai", model: "gpt-4o" },
-  ANALYTICAL: { type: "gemini", model: "gemini-pro" },
-  COMMUNICATION: { type: "groq", model: "llama-3.1-70b-versatile" },
-  SYNTHESIS: { type: "gemini", model: "gemini-pro" },
-};
 ```
+Corpus (PDFs, images)  ──┐
+                          ├─▶ ingest.ts ─▶ embeddings.ts ─▶ vectorstore.ts (Qdrant)
+User upload ──────────────┘
+
+User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts (grounded
+                  prompt + cited answer) ─▶ /api/chat response (reply + sources)
+```
+
+- `src/lib/rag/ingest.ts` — PDF text extraction (`pdf-parse`) and image captioning
+  (Gemini vision), paragraph-based chunking.
+- `src/lib/rag/embeddings.ts` — wraps Gemini's `gemini-embedding-001`.
+- `src/lib/rag/vectorstore.ts` — Qdrant client, collection setup, upsert, top-k query.
+- `src/lib/rag/retrieve.ts` / `src/lib/rag/generate.ts` — query embedding + retrieval,
+  and grounded-prompt generation via the shared multi-provider `createLLM()` factory
+  (`src/lib/llm.ts`, supports Groq/OpenAI/Gemini/Ollama).
+- `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → generate; this is
+  what `/api/chat` invokes.
+- `src/app/chat/page.tsx` — shadcn/ui chat interface (message list, citation
+  collapsibles, upload sheet).
 
 ## Troubleshooting
 
 **Error: API key error**
-- Ensure at least one API key is set in your `.env.local` file
-- Check that the API key is valid and has sufficient credits/quota
-- Verify the environment variable names match (GROQ_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY)
+- Check `GROQ_API_KEY` and `GOOGLE_API_KEY` are set in `.env.local` and valid.
 
-**Error: Cannot connect to provider**
-- Check your internet connection
-- Verify the API endpoint is accessible
-- For Ollama, ensure it's running: `ollama serve`
+**Error: Connection error / fetch failed**
+- Qdrant isn't reachable — confirm it's running (`curl http://localhost:6333/healthz`)
+  and `QDRANT_URL` is correct.
 
-**Slow responses**
-- The system queries 4 experts sequentially, then synthesizes
-- Consider using faster models (e.g., Groq for speed)
-- You can modify the graph to run experts in parallel (future enhancement)
-- Different providers have different response times - Groq is typically fastest
+**Answers always say "I don't know"**
+- The corpus is probably empty, or the question isn't covered by what's ingested.
+  Check with a manual top-k query, or ingest more documents.
 
 ## License
 

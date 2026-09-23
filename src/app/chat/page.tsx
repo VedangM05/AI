@@ -1,43 +1,92 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
+import {
+  BotIcon,
+  BookOpenIcon,
+  ChevronDownIcon,
+  FileTextIcon,
+  ImageIcon,
+  SendIcon,
+  TriangleAlertIcon,
+  UploadIcon,
+  UserIcon,
+} from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+  SheetFooter,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import {
+  Attachment,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentMedia,
+  AttachmentTitle,
+} from "@/components/ui/attachment";
+import {
+  Message,
+  MessageAvatar,
+  MessageContent,
+} from "@/components/ui/message";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+
+type SourceCitation = {
+  source: string;
+  type: "text" | "image-caption";
+  text: string;
+  score: number;
+};
 
 type ChatMessage = {
   role: "user" | "assistant";
   content: string;
-  timestamp?: Date;
+  sources?: SourceCitation[];
 };
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([
-    { 
-      role: "assistant", 
-      content: "Hello! I'm your Panel of Experts AI assistant. I consult multiple specialized experts to provide comprehensive answers. How can I help you today?",
-      timestamp: new Date(),
+    {
+      role: "assistant",
+      content:
+        "Hi! Ask me a question and I'll answer using evidence retrieved from the ingested corpus, with sources cited below each answer. Use \"Add to knowledge base\" to ingest a PDF or image first.",
     },
   ]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  };
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages, loading]);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadResult, setUploadResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const sendMessage = async () => {
     if (!input.trim() || loading) return;
-    const userMsg: ChatMessage = { 
-      role: "user", 
-      content: input.trim(),
-      timestamp: new Date(),
-    };
+    const userMsg: ChatMessage = { role: "user", content: input.trim() };
     const newMessages: ChatMessage[] = [...messages, userMsg];
     setMessages(newMessages);
     setInput("");
@@ -53,8 +102,8 @@ export default function ChatPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: newMessages,
-          threadId: threadId,
+          messages: newMessages.map((m) => ({ role: m.role, content: m.content })),
+          threadId,
         }),
       });
 
@@ -63,18 +112,18 @@ export default function ChatPage() {
         throw new Error(data.error || "Request failed");
       }
 
-      const data = (await res.json()) as { 
-        reply: string; 
+      const data = (await res.json()) as {
+        reply: string;
         threadId: string;
+        sources: SourceCitation[];
       };
       setThreadId(data.threadId);
-      setMessages((prev) => [...prev, { 
-        role: "assistant", 
-        content: String(data.reply),
-        timestamp: new Date(),
-      }]);
-    } catch (e: any) {
-      setError(e?.message || "Something went wrong");
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: String(data.reply), sources: data.sources },
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
       setLoading(false);
     }
@@ -93,193 +142,199 @@ export default function ChatPage() {
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
 
+  const handleIngest = async () => {
+    if (!uploadFile) return;
+    setUploading(true);
+    setUploadResult(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", uploadFile);
+      const res = await fetch("/api/ingest", { method: "POST", body: formData });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Ingestion failed");
+      setUploadResult({
+        ok: true,
+        message: `Ingested ${data.chunksUpserted} chunk(s) from ${data.source}.`,
+      });
+      setUploadFile(null);
+    } catch (e) {
+      setUploadResult({ ok: false, message: e instanceof Error ? e.message : "Ingestion failed" });
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
-    <div className="flex h-screen w-full flex-col bg-gradient-to-br from-slate-50 via-slate-100 to-slate-200 dark:from-black dark:via-slate-900 dark:to-slate-800">
+    <div className="flex h-screen w-full flex-col bg-background">
       {/* Header */}
-      <header className="border-b border-slate-200/80 bg-white/80 backdrop-blur-sm dark:border-slate-700/80 dark:bg-slate-800/80">
+      <header className="border-b bg-background/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-black to-slate-800 shadow-lg">
-              <svg
-                className="h-6 w-6 text-white"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"
-                />
-              </svg>
+            <div className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <BotIcon />
             </div>
             <div>
-              <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                AI Assistant
-              </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Powered by LangChain & LangGraph
-              </p>
+              <h1 className="text-lg font-semibold text-foreground">Council of AI</h1>
+              <p className="text-xs text-muted-foreground">Grounded, cited answers from your corpus</p>
             </div>
           </div>
+
+          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+            <SheetTrigger render={<Button variant="outline" size="sm" />}>
+              <UploadIcon data-icon="inline-start" />
+              Add to knowledge base
+            </SheetTrigger>
+            <SheetContent>
+              <SheetHeader>
+                <SheetTitle>Add to knowledge base</SheetTitle>
+                <SheetDescription>
+                  Upload a PDF or image. It will be chunked, embedded, and made searchable for future
+                  questions.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="flex flex-col gap-3 px-4">
+                <Input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.webp,.gif"
+                  onChange={(e) => {
+                    setUploadFile(e.target.files?.[0] ?? null);
+                    setUploadResult(null);
+                  }}
+                />
+                {uploadFile && (
+                  <Attachment>
+                    <AttachmentMedia>
+                      {uploadFile.type.startsWith("image/") ? <ImageIcon /> : <FileTextIcon />}
+                    </AttachmentMedia>
+                    <AttachmentContent>
+                      <AttachmentTitle>{uploadFile.name}</AttachmentTitle>
+                      <AttachmentDescription>
+                        {(uploadFile.size / 1024).toFixed(1)} KB
+                      </AttachmentDescription>
+                    </AttachmentContent>
+                  </Attachment>
+                )}
+                {uploadResult && (
+                  <Alert variant={uploadResult.ok ? "default" : "destructive"}>
+                    <AlertDescription>{uploadResult.message}</AlertDescription>
+                  </Alert>
+                )}
+              </div>
+              <SheetFooter>
+                <Button onClick={handleIngest} disabled={!uploadFile || uploading}>
+                  {uploading && <Spinner data-icon="inline-start" />}
+                  Ingest file
+                </Button>
+              </SheetFooter>
+            </SheetContent>
+          </Sheet>
         </div>
       </header>
 
-      {/* Messages Container */}
-      <main className="flex-1 overflow-hidden">
-        <div className="mx-auto h-full max-w-4xl px-4 py-6 sm:px-6">
-          <div className="flex h-full flex-col gap-4 overflow-y-auto rounded-2xl bg-white/60 backdrop-blur-sm dark:bg-slate-800/60">
-            <div className="flex-1 space-y-4 p-4 sm:p-6">
-          {messages.map((m, i) => (
-            <div
-              key={i}
-                  className={`flex gap-3 ${
-                    m.role === "user" ? "justify-end" : "justify-start"
-                  }`}
-                >
-                  {m.role === "assistant" && (
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-black to-slate-800 text-sm font-medium text-white shadow-md">
-                      AI
-                    </div>
-                  )}
-                  <div
-                    className={`group relative max-w-[85%] sm:max-w-[75%] ${
-                m.role === "user"
-                        ? "rounded-2xl rounded-tr-sm bg-gradient-to-br from-black to-slate-900 px-4 py-3 text-white shadow-lg"
-                        : "rounded-2xl rounded-tl-sm bg-slate-100 px-4 py-3 text-slate-900 shadow-md dark:bg-slate-700 dark:text-slate-100"
-                    }`}
-                  >
-                    <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-              {m.content}
-                    </div>
-                    {m.timestamp && (
-                      <div
-                        className={`mt-1 text-xs opacity-70 ${
-                          m.role === "user" ? "text-slate-300" : "text-slate-500 dark:text-slate-400"
-                        }`}
-                        suppressHydrationWarning
-                      >
-                        {new Date(m.timestamp).toLocaleTimeString("en-US", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: true,
-                        })}
-                      </div>
-                    )}
-                  </div>
-                  {m.role === "user" && (
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-400 to-slate-500 text-sm font-medium text-white shadow-md">
-                      You
-                    </div>
-                  )}
-            </div>
-          ))}
-          {loading && (
-                <div className="flex gap-3 justify-start">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-black to-slate-800 text-sm font-medium text-white shadow-md">
-                    AI
-                  </div>
-                  <div className="rounded-2xl rounded-tl-sm bg-slate-100 px-4 py-3 shadow-md dark:bg-slate-700">
-                    <div className="flex items-center gap-2">
-                      <div className="flex gap-1">
-                        <div className="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.3s]"></div>
-                        <div className="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.15s]"></div>
-                        <div className="h-2 w-2 animate-bounce rounded-full bg-slate-400"></div>
-                      </div>
-                      <span className="text-sm text-slate-500 dark:text-slate-400">
-              Thinking...
-                      </span>
-                    </div>
-                  </div>
-            </div>
-          )}
-          {error && (
-                <div className="mx-auto max-w-md rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600 shadow-md dark:bg-red-900/20 dark:text-red-400">
-                  <div className="flex items-center gap-2">
-                    <svg
-                      className="h-5 w-5"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                      />
-                    </svg>
-                    {error}
-                  </div>
-                </div>
-              )}
-              <div ref={messagesEndRef} />
-            </div>
-          </div>
-        </div>
+      {/* Messages */}
+      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col overflow-hidden px-4 sm:px-6">
+        <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+          <MessageScroller className="flex-1 py-6">
+            <MessageScrollerViewport>
+              <MessageScrollerContent>
+                {messages.map((m, i) => (
+                  <MessageScrollerItem key={i} scrollAnchor={i === messages.length - 1}>
+                    <Message align={m.role === "user" ? "end" : "start"}>
+                      <MessageAvatar>
+                        {m.role === "assistant" ? <BotIcon className="size-4" /> : <UserIcon className="size-4" />}
+                      </MessageAvatar>
+                      <MessageContent>
+                        <Bubble align={m.role === "user" ? "end" : "start"} variant={m.role === "user" ? "default" : "secondary"}>
+                          <BubbleContent>
+                            <span className="whitespace-pre-wrap break-words">{m.content}</span>
+                          </BubbleContent>
+                        </Bubble>
+
+                        {m.sources && m.sources.length > 0 && (
+                          <Collapsible>
+                            <CollapsibleTrigger
+                              render={<Button variant="ghost" size="xs" className="text-muted-foreground" />}
+                            >
+                              <BookOpenIcon data-icon="inline-start" />
+                              {m.sources.length} source{m.sources.length === 1 ? "" : "s"}
+                              <ChevronDownIcon data-icon="inline-end" />
+                            </CollapsibleTrigger>
+                            <CollapsibleContent>
+                              <div className="mt-1.5 flex flex-col gap-1.5">
+                                {m.sources.map((s, j) => (
+                                  <Card key={j} size="sm">
+                                    <CardContent className="flex flex-col gap-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <Badge variant={s.type === "image-caption" ? "secondary" : "outline"}>
+                                          {s.type === "image-caption" ? "image" : "text"}
+                                        </Badge>
+                                        <span className="truncate text-xs font-medium">{s.source}</span>
+                                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                                          {s.score.toFixed(2)}
+                                        </span>
+                                      </div>
+                                      <p className="line-clamp-3 text-xs text-muted-foreground">{s.text}</p>
+                                    </CardContent>
+                                  </Card>
+                                ))}
+                              </div>
+                            </CollapsibleContent>
+                          </Collapsible>
+                        )}
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                ))}
+
+                {loading && (
+                  <MessageScrollerItem>
+                    <Message align="start">
+                      <MessageAvatar>
+                        <BotIcon className="size-4" />
+                      </MessageAvatar>
+                      <MessageContent>
+                        <Bubble variant="secondary">
+                          <BubbleContent className="flex items-center gap-2">
+                            <Spinner />
+                            Retrieving evidence and generating an answer…
+                          </BubbleContent>
+                        </Bubble>
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                )}
+
+                {error && (
+                  <MessageScrollerItem>
+                    <Alert variant="destructive" className="mx-auto max-w-md">
+                      <TriangleAlertIcon />
+                      <AlertDescription>{error}</AlertDescription>
+                    </Alert>
+                  </MessageScrollerItem>
+                )}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        </MessageScrollerProvider>
       </main>
 
-      {/* Input Area */}
-      <footer className="border-t border-slate-200/80 bg-white/80 backdrop-blur-sm dark:border-slate-700/80 dark:bg-slate-800/80">
-        <div className="mx-auto max-w-4xl px-4 py-4 sm:px-6">
-          <div className="flex items-end gap-3">
-            <div className="flex-1 rounded-2xl border border-slate-200 bg-white shadow-lg focus-within:border-black focus-within:ring-2 focus-within:ring-black/20 dark:border-slate-700 dark:bg-slate-700">
-              <textarea
-                ref={textareaRef}
+      {/* Input */}
+      <footer className="border-t bg-background/80 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-4xl items-end gap-2 px-4 py-4 sm:px-6">
+          <Textarea
+            ref={textareaRef}
             value={input}
-                onChange={handleInputChange}
+            onChange={handleInputChange}
             onKeyDown={onKeyDown}
-                placeholder="Type your message... (Press Enter to send, Shift+Enter for new line)"
-                rows={1}
-                className="w-full resize-none rounded-2xl bg-transparent px-4 py-3 text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500"
-                style={{ minHeight: "48px", maxHeight: "200px" }}
-              />
-            </div>
-          <button
-            onClick={sendMessage}
-              disabled={loading || !input.trim()}
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-black to-slate-900 text-white shadow-lg transition-all hover:from-slate-900 hover:to-black disabled:opacity-50 disabled:cursor-not-allowed active:scale-95"
-            >
-              {loading ? (
-                <svg
-                  className="h-5 w-5 animate-spin"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle
-                    className="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    strokeWidth="4"
-                  />
-                  <path
-                    className="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  />
-                </svg>
-              ) : (
-                <svg
-                  className="h-5 w-5"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"
-                  />
-                </svg>
-              )}
-          </button>
-          </div>
-          <p className="mt-2 text-center text-xs text-slate-500 dark:text-slate-400">
-          </p>
+            placeholder="Ask a question about your knowledge base… (Enter to send, Shift+Enter for new line)"
+            rows={1}
+            className="flex-1 resize-none"
+            style={{ minHeight: "40px", maxHeight: "200px" }}
+          />
+          <Button onClick={sendMessage} disabled={loading || !input.trim()} size="icon">
+            {loading ? <Spinner /> : <SendIcon />}
+          </Button>
         </div>
       </footer>
     </div>

@@ -1,17 +1,17 @@
 import { NextResponse } from "next/server";
 import { HumanMessage, AIMessage, BaseMessage, SystemMessage } from "@langchain/core/messages";
-import { createChatGraph } from "@/lib/chat-graph";
+import { createRagGraph } from "@/lib/rag-graph";
+import { ScoredChunk } from "@/lib/rag/vectorstore";
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_MODEL = "llama-3.1-8b-instant";
+const ragGraph = createRagGraph();
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { messages, model, threadId } = body as {
+    const { messages, threadId } = body as {
       messages: { role: "user" | "assistant" | "system"; content: string }[];
-      model?: string;
       threadId?: string;
     };
 
@@ -39,49 +39,50 @@ export async function POST(req: Request) {
       return new SystemMessage(m.content);
     });
 
-    const graph = createChatGraph(
-      process.env.GROQ_API_KEY,
-      model || DEFAULT_MODEL
-    );
+    const result = (await ragGraph.invoke({ messages: langChainMessages })) as {
+      messages: BaseMessage[];
+      sources: ScoredChunk[];
+    };
 
-    const result = await graph.invoke(
-      { messages: langChainMessages },
-      { configurable: { thread_id: currentThreadId } }
-    );
-
-    const state = result as { messages: BaseMessage[] };
-    const aiMessages = state.messages.filter((m: BaseMessage) => m instanceof AIMessage);
+    const aiMessages = result.messages.filter((m: BaseMessage) => m instanceof AIMessage);
     const reply = (aiMessages[aiMessages.length - 1]?.content as string) || "";
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       reply,
       threadId: currentThreadId,
+      sources: result.sources.map((s) => ({
+        source: s.payload.source,
+        type: s.payload.type,
+        text: s.payload.text,
+        score: s.score,
+      })),
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("/api/chat error", err);
-    
-    if (err?.message?.includes("API key") || err?.message?.includes("401") || err?.message?.includes("Unauthorized")) {
+    const message = err instanceof Error ? err.message : "Unknown error";
+
+    if (message.includes("API key") || message.includes("401") || message.includes("Unauthorized")) {
       return NextResponse.json(
-        { 
-          error: "API key error. Please check your GROQ_API_KEY environment variable.",
-          details: err?.message 
+        {
+          error: "API key error. Please check your GROQ_API_KEY / GOOGLE_API_KEY environment variables.",
+          details: message,
         },
         { status: 401 }
       );
     }
-    
-    if (err?.message?.includes("ECONNREFUSED") || err?.message?.includes("fetch failed")) {
+
+    if (message.includes("ECONNREFUSED") || message.includes("fetch failed")) {
       return NextResponse.json(
-        { 
+        {
           error: "Connection error. Please check your API configuration and network connection.",
-          details: err?.message 
+          details: message,
         },
         { status: 503 }
       );
     }
-    
+
     return NextResponse.json(
-      { error: err?.message || "Unknown error" },
+      { error: message },
       { status: 500 }
     );
   }
