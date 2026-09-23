@@ -2,8 +2,7 @@
 
 A multimodal Retrieval-Augmented Generation chatbot: ingest PDFs and images into a
 vector store, then ask questions that are answered strictly from retrieved evidence,
-with sources cited under every answer. A hallucination-detection/verification layer
-is planned as Phase 3 (not built yet — see status below).
+with sources cited and a claim-level groundedness check under every answer.
 
 ## Status
 
@@ -15,9 +14,17 @@ is planned as Phase 3 (not built yet — see status below).
   answer when the corpus doesn't cover the question. The chat UI (`/chat`) is built
   with shadcn/ui: a citation list expands under each answer, and a knowledge-base
   upload sheet ingests files without leaving the page.
-- **Phase 3 — Verification**: not started. Answers are grounded by prompt instruction
-  only; there's no separate claim-decomposition/entailment check yet, so a wrong
-  refusal or an overlooked hallucination is still possible.
+- **Phase 3 — Verification**: done. Every answer is decomposed into atomic claims and
+  each claim is checked for entailment against the retrieved evidence (LLM-as-judge,
+  FActScore-style). If any claim comes back unsupported, the graph regenerates the
+  answer with that feedback (capped at 2 retries), then ships the best attempt with
+  whatever's still unsupported visibly flagged rather than looping forever. The chat
+  UI shows a "N/M claims grounded" badge with a tooltip and an expandable per-claim
+  breakdown. `scripts/evaluate.ts` runs a labeled Q&A set through the pipeline and
+  reports Retrieval Precision@k, Groundedness Score, Hallucination Rate, and
+  end-to-end QA accuracy. Not built: a separate NLI model for entailment (uses the
+  same LLM-as-judge as generation, documented as a stretch goal) and an aggregate
+  eval dashboard page.
 
 ## Setup
 
@@ -62,12 +69,19 @@ is planned as Phase 3 (not built yet — see status below).
    ```
 
 4. Ask a question in the chat UI. An answer grounded in the corpus cites its sources
-   under an expandable "N sources" toggle; a question the corpus doesn't cover gets a
-   plain "I don't know" instead of an invented answer.
+   under an expandable "N sources" toggle, next to a "N/M claims grounded" badge; a
+   question the corpus doesn't cover gets a plain "I don't know" instead of an
+   invented answer.
 
 Sanity-check the paragraph chunker without any API keys or services:
 ```bash
 npx tsx scripts/check-chunker.ts
+```
+
+Run the eval suite (ingests its own labeled fixtures, needs the dev server + Qdrant
+up — see "Evaluation" below for what it measures):
+```bash
+npx tsx --env-file=.env.local scripts/evaluate.ts
 ```
 
 ## Architecture
@@ -78,7 +92,11 @@ Corpus (PDFs, images)  ──┐
 User upload ──────────────┘
 
 User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts (grounded
-                  prompt + cited answer) ─▶ /api/chat response (reply + sources)
+                  prompt + cited answer) ─▶ verify.ts (decompose into claims,
+                  judge each against the evidence) ─┬─▶ unsupported claims left,
+                  retries remain? loop back to generate.ts with that feedback
+                                                     └─▶ otherwise: /api/chat
+                  response (reply + sources + per-claim verdicts)
 ```
 
 - `src/lib/rag/ingest.ts` — PDF text extraction (`pdf-parse`) and image captioning
@@ -90,10 +108,14 @@ User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts 
 - `src/lib/rag/retrieve.ts` / `src/lib/rag/generate.ts` — query embedding + retrieval,
   and grounded-prompt generation via the shared multi-provider `createLLM()` factory
   (`src/lib/llm.ts`, supports Groq/OpenAI/Gemini/Ollama).
-- `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → generate; this is
-  what `/api/chat` invokes.
+- `src/lib/rag/verify.ts` — claim decomposition + LLM-as-judge entailment check
+  against the retrieved evidence.
+- `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → generate → verify,
+  with a conditional edge back to generate for bounded regeneration; this is what
+  `/api/chat` invokes.
 - `src/app/chat/page.tsx` — shadcn/ui chat interface (message list, citation
-  collapsibles, upload sheet).
+  collapsibles, groundedness badge + tooltip, upload sheet).
+- `scripts/evaluate.ts` — labeled-Q&A eval harness (see "Evaluation" below).
 
 ## Embedding fallback
 
@@ -115,6 +137,36 @@ Gemini is down at query time but a document was only ever ingested via Gemini
 (the common case), that query won't find it — Cohere's collection only has
 whatever was ingested while Gemini was *also* down. `IngestResult.embeddingProvider`
 tells you which provider a given `/api/ingest` call actually used.
+
+## Evaluation
+
+`scripts/evaluate.ts` runs a small hand-built, labeled Q&A set through the live
+pipeline (real HTTP calls to `/api/ingest` and `/api/chat`, same as
+`scripts/e2e-test.ts`) and reports four metrics:
+
+- **Retrieval Precision@k** — for questions with a known source document, the
+  fraction where that document actually appeared in the top-k retrieved chunks.
+- **Groundedness Score** — across all answers' verified claims, the fraction
+  judged `supported` by the evidence (from the same `verify.ts` pass `/api/chat`
+  runs on every real request).
+- **Hallucination Rate** — the fraction of answers that still had at least one
+  unsupported claim after all regeneration retries were exhausted.
+- **End-to-end QA Accuracy** — the fraction of answers that contain the expected
+  fact (or, for the one deliberately out-of-corpus question, correctly refuse).
+
+Each run ingests its own fixtures with a random fact and a random per-run filename
+suffix (e.g. `eval-revenue-8662.pdf`), and **deletes every point from its own prior
+runs** (matching `payload.source` starting with `eval-`) before ingesting new ones.
+Both matter for reproducibility: the eval facts all follow near-identical sentence
+templates ("X stands Y meters tall", "X softens at Y degrees"), so without cleanup
+they cluster tightly enough in embedding space that a stale fixture from an earlier
+run can land in this run's top-k and get reported as a genuine multi-source
+conflict — a real failure mode this script hit and fixed against itself during
+development. Real, non-eval corpus content (different filenames) is never touched.
+
+```bash
+npx tsx --env-file=.env.local scripts/evaluate.ts
+```
 
 ## Troubleshooting
 

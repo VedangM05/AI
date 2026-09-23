@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { HumanMessage, AIMessage, BaseMessage, SystemMessage } from "@langchain/core/messages";
-import { createRagGraph } from "@/lib/rag-graph";
-import { ScoredChunk } from "@/lib/rag/vectorstore";
+import { createRagGraph, RagState } from "@/lib/rag-graph";
 
 export const dynamic = "force-dynamic";
 
@@ -39,10 +38,7 @@ export async function POST(req: Request) {
       return new SystemMessage(m.content);
     });
 
-    const result = (await ragGraph.invoke({ messages: langChainMessages })) as {
-      messages: BaseMessage[];
-      sources: ScoredChunk[];
-    };
+    const result = (await ragGraph.invoke({ messages: langChainMessages })) as unknown as RagState;
 
     const aiMessages = result.messages.filter((m: BaseMessage) => m instanceof AIMessage);
     const reply = (aiMessages[aiMessages.length - 1]?.content as string) || "";
@@ -56,6 +52,11 @@ export async function POST(req: Request) {
         text: s.payload.text,
         score: s.score,
       })),
+      verification: result.verification && {
+        groundednessScore: result.verification.groundednessScore,
+        claims: result.verification.claims,
+        regenerationCount: Math.max(0, result.generationCount - 1),
+      },
     });
   } catch (err) {
     console.error("/api/chat error", err);

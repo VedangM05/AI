@@ -26,10 +26,18 @@ ${evidence}`;
 export async function generateAnswer(
   messages: BaseMessage[],
   chunks: ScoredChunk[],
-  providerConfig: ProviderConfig = DEFAULT_PROVIDER
+  providerConfig: ProviderConfig = DEFAULT_PROVIDER,
+  unsupportedClaims: string[] = []
 ): Promise<string> {
   const llm = createLLM(providerConfig);
-  const systemMessage = new SystemMessage(buildGroundedSystemPrompt(chunks));
+  let systemPrompt = buildGroundedSystemPrompt(chunks);
+  if (unsupportedClaims.length > 0) {
+    systemPrompt +=
+      `\n\nYour previous answer included claims not supported by the evidence above:\n` +
+      unsupportedClaims.map((c) => `- ${c}`).join("\n") +
+      `\n\nRegenerate your answer using ONLY claims directly supported by the evidence. If you can't answer without those claims, say you don't know instead.`;
+  }
+  const systemMessage = new SystemMessage(systemPrompt);
   const response = await llm.invoke([systemMessage, ...messages]);
   return response.content as string;
 }

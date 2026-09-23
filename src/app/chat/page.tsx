@@ -8,6 +8,8 @@ import {
   FileTextIcon,
   ImageIcon,
   SendIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
   UploadIcon,
   UserIcon,
@@ -51,6 +53,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 type SourceCitation = {
   source: string;
@@ -59,11 +62,50 @@ type SourceCitation = {
   score: number;
 };
 
+type ClaimVerdict = {
+  claim: string;
+  status: "supported" | "unsupported" | "partially_supported";
+};
+
+type Verification = {
+  groundednessScore: number;
+  claims: ClaimVerdict[];
+  regenerationCount: number;
+};
+
 type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   sources?: SourceCitation[];
+  verification?: Verification;
 };
+
+function GroundednessBadge({ verification }: { verification: Verification }) {
+  if (verification.claims.length === 0) return null;
+
+  const supportedCount = verification.claims.filter((c) => c.status === "supported").length;
+  const fullyGrounded = supportedCount === verification.claims.length;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<Badge variant={fullyGrounded ? "outline" : "destructive"} />}>
+        {fullyGrounded ? (
+          <ShieldCheckIcon data-icon="inline-start" />
+        ) : (
+          <ShieldAlertIcon data-icon="inline-start" />
+        )}
+        {supportedCount}/{verification.claims.length} claims grounded
+      </TooltipTrigger>
+      <TooltipContent>
+        {fullyGrounded
+          ? "Every claim in this answer is supported by the cited evidence."
+          : `${verification.claims.length - supportedCount} claim(s) could not be verified against the evidence.`}
+        {verification.regenerationCount > 0 &&
+          ` (regenerated ${verification.regenerationCount}x to try to fix this)`}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 export default function ChatPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -116,11 +158,17 @@ export default function ChatPage() {
         reply: string;
         threadId: string;
         sources: SourceCitation[];
+        verification?: Verification;
       };
       setThreadId(data.threadId);
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: String(data.reply), sources: data.sources },
+        {
+          role: "assistant",
+          content: String(data.reply),
+          sources: data.sources,
+          verification: data.verification,
+        },
       ]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
@@ -252,13 +300,17 @@ export default function ChatPage() {
 
                         {m.sources && m.sources.length > 0 && (
                           <Collapsible>
-                            <CollapsibleTrigger
-                              render={<Button variant="ghost" size="xs" className="text-muted-foreground" />}
-                            >
-                              <BookOpenIcon data-icon="inline-start" />
-                              {m.sources.length} source{m.sources.length === 1 ? "" : "s"}
-                              <ChevronDownIcon data-icon="inline-end" />
-                            </CollapsibleTrigger>
+                            <div className="flex items-center gap-1.5">
+                              <CollapsibleTrigger
+                                render={<Button variant="ghost" size="xs" className="text-muted-foreground" />}
+                              >
+                                <BookOpenIcon data-icon="inline-start" />
+                                {m.sources.length} source{m.sources.length === 1 ? "" : "s"}
+                                <ChevronDownIcon data-icon="inline-end" />
+                              </CollapsibleTrigger>
+
+                              {m.verification && <GroundednessBadge verification={m.verification} />}
+                            </div>
                             <CollapsibleContent>
                               <div className="mt-1.5 flex flex-col gap-1.5">
                                 {m.sources.map((s, j) => (
@@ -277,6 +329,22 @@ export default function ChatPage() {
                                     </CardContent>
                                   </Card>
                                 ))}
+                                {m.verification && m.verification.claims.length > 0 && (
+                                  <div className="mt-1 flex flex-col gap-1 border-t pt-2">
+                                    <p className="text-xs font-medium text-muted-foreground">Claim verification</p>
+                                    {m.verification.claims.map((c, j) => (
+                                      <div key={j} className="flex items-start gap-1.5 text-xs">
+                                        <Badge
+                                          variant={c.status === "supported" ? "outline" : "destructive"}
+                                          className="shrink-0"
+                                        >
+                                          {c.status.replace("_", " ")}
+                                        </Badge>
+                                        <span className="text-muted-foreground">{c.claim}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </CollapsibleContent>
                           </Collapsible>
