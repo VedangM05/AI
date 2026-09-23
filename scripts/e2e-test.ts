@@ -3,15 +3,15 @@
 // retrieve->generate graph, Qdrant, and the live Groq/Gemini providers together.
 //
 // Requires: `npm run dev` running, GROQ_API_KEY + GOOGLE_API_KEY configured, and
-// Qdrant reachable at QDRANT_URL. Ingestion is not idempotent (each run adds new
-// points), so repeated runs slightly grow the collection; that doesn't affect the
-// assertions below, which check content, not point count.
+// Qdrant reachable at QDRANT_URL/QDRANT_API_KEY (needed directly, not just via the
+// app, to clean up this script's own fixtures -- run with --env-file=.env.local).
 //
-// Run: npx tsx scripts/e2e-test.ts
+// Run: npx tsx --env-file=.env.local scripts/e2e-test.ts
 import { readFileSync, writeFileSync, mkdtempSync } from "fs";
 import { execFileSync } from "child_process";
 import { tmpdir } from "os";
 import { join } from "path";
+import { QdrantClient } from "@qdrant/js-client-rest";
 
 const BASE_URL = process.env.E2E_BASE_URL || "http://localhost:3000";
 
@@ -28,9 +28,10 @@ function check(name: string, condition: boolean, detail?: string) {
   }
 }
 
-// A per-run unique code, so this run's fact can't collide with duplicate content
-// left in the shared Qdrant collection by earlier runs.
+// A per-run unique code and filename, so this run's fact/source can't collide
+// with duplicate content left in the shared Qdrant collection by earlier runs.
 const SECRET_CODE = `ORCA-${Math.floor(1000 + Math.random() * 9000)}`;
+const PDF_FILENAME = `e2e-secret-${Math.floor(1000 + Math.random() * 9000)}.pdf`;
 
 // Builds a real PDF via macOS's cupsfilter (text -> PDF) rather than hand-rolling
 // PDF bytes, so a malformed-PDF bug can't masquerade as a pipeline failure.
@@ -41,6 +42,42 @@ function makeTestPdf(dir: string): string {
   const pdfBytes = execFileSync("cupsfilter", [txtPath]);
   writeFileSync(pdfPath, pdfBytes);
   return pdfPath;
+}
+
+// All this script's fixtures follow the same sentence template across runs, so
+// they cluster tightly in embedding space -- a leftover fixture from an earlier
+// run can land in this run's top-k and get cited over the fresh one (this
+// happened in practice: see the git history of this file). Delete every point
+// this script itself has ever created (payload.source starting with "e2e-secret-"
+// or the legacy fixed "e2e-secret.pdf") before ingesting this run's fixture. Real
+// user-ingested content (different filenames) is untouched.
+async function cleanupOwnFixtures(): Promise<void> {
+  const collection = process.env.QDRANT_COLLECTION || "council_of_ai_corpus";
+  const client = new QdrantClient({
+    url: process.env.QDRANT_URL || "http://localhost:6333",
+    apiKey: process.env.QDRANT_API_KEY,
+  });
+
+  const { exists } = await client.collectionExists(collection);
+  if (!exists) return;
+
+  const staleIds: (string | number)[] = [];
+  let offset: string | number | null | undefined;
+  do {
+    const page = await client.scroll(collection, { limit: 200, offset: offset ?? undefined, with_payload: true });
+    for (const point of page.points) {
+      const source = (point.payload as { source?: unknown })?.source;
+      if (typeof source === "string" && (source === "e2e-secret.pdf" || source.startsWith("e2e-secret-"))) {
+        staleIds.push(point.id);
+      }
+    }
+    offset = page.next_page_offset as string | number | null | undefined;
+  } while (offset !== null && offset !== undefined);
+
+  if (staleIds.length > 0) {
+    await client.delete(collection, { points: staleIds, wait: true });
+    console.log(`Cleaned up ${staleIds.length} point(s) from previous e2e runs.`);
+  }
 }
 
 // The model sometimes renders a non-breaking hyphen (U+2011) instead of ASCII '-'.
@@ -70,11 +107,13 @@ async function chat(message: string) {
 async function main() {
   console.log(`Running E2E suite against ${BASE_URL}\n`);
 
+  await cleanupOwnFixtures();
+
   const tmpDir = mkdtempSync(join(tmpdir(), "council-e2e-"));
   const pdfPath = makeTestPdf(tmpDir);
 
   console.log("Ingestion:");
-  const pdfIngest = await ingestFile(pdfPath, "e2e-secret.pdf", "application/pdf");
+  const pdfIngest = await ingestFile(pdfPath, PDF_FILENAME, "application/pdf");
   check("PDF ingest returns 200", pdfIngest.ok, JSON.stringify(pdfIngest.data));
   check("PDF ingest reports type=text", pdfIngest.data.type === "text");
   check("PDF ingest upserted at least 1 chunk", pdfIngest.data.chunksUpserted >= 1);
@@ -91,7 +130,7 @@ async function main() {
   const topSource = secretAnswer.data.sources?.[0];
   check(
     "top cited source is the ingested PDF",
-    topSource?.source === "e2e-secret.pdf",
+    topSource?.source === PDF_FILENAME,
     JSON.stringify(topSource)
   );
   check(
