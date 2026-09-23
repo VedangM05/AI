@@ -16,6 +16,44 @@ A sophisticated AI chatbot powered by multiple AI providers (Groq, OpenAI, Googl
 
 - **Modern UI**: Beautiful, responsive interface with expandable expert views
 
+## Multimodal RAG (in progress)
+
+This project is being extended into a multimodal Retrieval-Augmented Generation system
+with a hallucination-detection layer. Phase 1 (document/image ingestion into a vector
+store) has landed; retrieval-grounded generation and claim verification are not wired
+into `/api/chat` yet — see the phase notes below for what's stubbed.
+
+### Setup
+
+1. Copy `.env.local.example` to `.env.local` and fill in:
+   - `OPENAI_API_KEY` — required for RAG. Used for `text-embedding-3-small` embeddings
+     and for `gpt-4o-mini` image captioning at ingestion time (images aren't embedded
+     directly; they're captioned, then the caption is embedded like any other text).
+   - `QDRANT_URL` / `QDRANT_API_KEY` — a Qdrant vector store. For local dev:
+     ```bash
+     docker run -p 6333:6333 qdrant/qdrant
+     ```
+     and leave `QDRANT_URL=http://localhost:6333`. For Qdrant Cloud, use your cluster
+     URL and API key instead.
+
+2. Drop PDFs and images into `/corpus` at the repo root (its contents are gitignored;
+   the folder itself is tracked).
+
+3. Ingest the corpus:
+   ```bash
+   curl -X POST http://localhost:3000/api/ingest
+   ```
+   Or ingest a single uploaded file instead of the whole folder:
+   ```bash
+   curl -X POST http://localhost:3000/api/ingest -F "file=@/path/to/doc.pdf"
+   ```
+   Either call returns a summary of files processed and chunks upserted into Qdrant.
+
+4. Sanity-check the paragraph chunker without any API keys or services:
+   ```bash
+   npx tsx scripts/check-chunker.ts
+   ```
+
 ## Prerequisites
 
 1. **API Keys**: Get API keys for at least one of the following providers:
