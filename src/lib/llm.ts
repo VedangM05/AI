@@ -4,7 +4,7 @@ import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { ChatOllama } from "@langchain/ollama";
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 
-export type ProviderType = "groq" | "openai" | "gemini" | "ollama";
+type ProviderType = "groq" | "openai" | "gemini" | "ollama";
 
 export interface ProviderConfig {
   type: ProviderType;
