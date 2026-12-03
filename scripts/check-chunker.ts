@@ -17,4 +17,9 @@ const s3 = chunkText(oneHugeParagraph, 300);
 assert.ok(s3.length > 1, "an oversized single paragraph should split by sentence");
 assert.ok(s3.every((c) => c.length <= 320), "sentence-split chunks should roughly respect maxChars");
 
+const noPunctuation = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+const s4 = chunkText(noPunctuation, 300);
+assert.ok(s4.length > 1 && s4.every((c) => c.length <= 300), "punctuation-free text must still respect maxChars");
+assert.strictEqual(s4.join(" "), noPunctuation, "word-split must not lose or alter text");
+
 console.log("chunkText self-check OK");

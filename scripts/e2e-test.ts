@@ -51,8 +51,7 @@ function makeTestPdf(dir: string): string {
 // this script itself has ever created (payload.source starting with "e2e-secret-"
 // or the legacy fixed "e2e-secret.pdf") before ingesting this run's fixture. Real
 // user-ingested content (different filenames) is untouched.
-async function cleanupOwnFixtures(): Promise<void> {
-  const collection = process.env.QDRANT_COLLECTION || "council_of_ai_corpus";
+async function cleanupCollection(collection: string): Promise<void> {
   const client = new QdrantClient({
     url: process.env.QDRANT_URL || "http://localhost:6333",
     apiKey: process.env.QDRANT_API_KEY,
@@ -80,6 +79,13 @@ async function cleanupOwnFixtures(): Promise<void> {
   }
 }
 
+// Gemini and the Cohere fallback each keep their own collection, and a fixture can
+// land in either depending on which embedding provider was healthy.
+async function cleanupOwnFixtures(): Promise<void> {
+  const base = process.env.QDRANT_COLLECTION || "council_of_ai_corpus";
+  for (const collection of [base, `${base}_cohere`]) await cleanupCollection(collection);
+}
+
 // The model sometimes renders a non-breaking hyphen (U+2011) instead of ASCII '-'.
 function normalizeDashes(s: string): string {
   return s.replace(/[‐-―]/g, "-");
@@ -98,7 +104,7 @@ async function chat(message: string) {
   const res = await fetch(`${BASE_URL}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: [{ role: "user", content: message }] }),
+    body: JSON.stringify({ message }),
   });
   const data = await res.json();
   return { ok: res.ok, data };
@@ -148,10 +154,13 @@ async function main() {
   );
 
   console.log(`\n${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) process.exitCode = 1;
 }
 
-main().catch((err) => {
-  console.error("FATAL:", err);
-  process.exit(1);
-});
+// Always remove this run's fixtures afterwards, so they never linger in the real knowledge base.
+main()
+  .catch((err) => {
+    console.error("FATAL:", err);
+    process.exitCode = 1;
+  })
+  .finally(() => cleanupOwnFixtures().catch((e) => console.error("cleanup failed:", e)));
