@@ -13,6 +13,7 @@ import {
   getRun,
   checkpointPath,
   countUserMessagesSince,
+  pruneOldData,
   RunEvent,
 } from "@/lib/db";
 import { rateLimit, clientKey, retryAfterSeconds, MAX_MESSAGE_CHARS } from "@/lib/guard";
@@ -23,6 +24,7 @@ export const dynamic = "force-dynamic";
 // the messages table, so a per-run checkpoint chain gives crash-resume and
 // replay without the graph's message channel double-counting history.
 const ragGraph = createRagGraph(undefined, SqliteSaver.fromConnString(checkpointPath()));
+setImmediate(pruneOldData); // retention: see db.ts
 
 function eventDetail(node: string, patch: Partial<RagState>): Record<string, unknown> {
   if (node === "retrieve") return { query: patch.query, sources: patch.sources?.length ?? 0 };
@@ -37,7 +39,7 @@ function eventDetail(node: string, patch: Partial<RagState>): Record<string, unk
 
 // Runs (or, with input=null, resumes from the last checkpoint) one graph run,
 // recording a per-node event trail. Finishes the run row as ok/error either way.
-async function executeRun(runId: string, input: { messages: BaseMessage[] } | null, priorEvents: RunEvent[] = []) {
+async function executeRun(runId: string, input: { messages: BaseMessage[]; strict: boolean } | null, priorEvents: RunEvent[] = []) {
   const config = { configurable: { thread_id: runId }, streamMode: "updates" as const };
   const events = [...priorEvents];
   let last = Date.now();
@@ -68,6 +70,7 @@ function withSessionCookie(res: NextResponse, sessionId: string): NextResponse {
   res.cookies.set(SESSION_COOKIE, sessionId, {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     maxAge: ONE_YEAR_SECONDS,
     path: "/",
   });
@@ -102,11 +105,15 @@ export async function POST(req: NextRequest) {
     const rl = rateLimit(`chat:${clientKey(req)}`, Number(process.env.CHAT_PER_MINUTE ?? 20), 60_000);
     if (!rl.ok) return tooMany("Too many requests. Slow down and retry shortly.", rl.retryAfterSec);
     const body = await req.json();
-    const { message, threadId: requestedThreadId, resumeRunId } = body as {
-      message?: string;
-      threadId?: string;
-      resumeRunId?: string;
+    const { message, threadId: requestedThreadId, resumeRunId, strict } = body as {
+      message?: unknown;
+      threadId?: unknown;
+      resumeRunId?: unknown;
+      strict?: unknown;
     };
+    if ((resumeRunId !== undefined && typeof resumeRunId !== "string") || (requestedThreadId !== undefined && typeof requestedThreadId !== "string")) {
+      return NextResponse.json({ error: "threadId and resumeRunId must be strings." }, { status: 400 });
+    }
 
     if (!process.env.GROQ_API_KEY) {
       return NextResponse.json(
@@ -157,7 +164,8 @@ export async function POST(req: NextRequest) {
       // Stored before the run so a crash leaves the question on record.
       appendMessage(threadId, { role: "user", content: message });
       runId = startRun(threadId);
-      result = await executeRun(runId, { messages: langChainMessages });
+      // Strict mode (per request, or forced with STRICT_ONLY=1) answers only from the documents.
+      result = await executeRun(runId, { messages: langChainMessages, strict: process.env.STRICT_ONLY === "1" || strict === true });
     }
 
     const aiMessages = result.state.messages.filter((m: BaseMessage) => m instanceof AIMessage);

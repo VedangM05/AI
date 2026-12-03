@@ -25,6 +25,7 @@ function replace<T>(_previous: T, next: T): T {
 export interface RagState {
   messages: BaseMessage[];
   query: string;
+  strict: boolean; // documents-only: never take the general-knowledge path
   mode: Mode;
   sources: ScoredChunk[];
   draftAnswer: string;
@@ -57,6 +58,7 @@ export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: B
   // kb: strict grounded path. general: answer from the model, drop the unrelated
   // retrieved sources so the UI doesn't present them as evidence.
   async function routeNode(state: RagState): Promise<Partial<RagState>> {
+    if (state.strict) return { mode: "kb" }; // no router call needed
     const mode = await routeQuestion(state.query, state.sources);
     return mode === "general" ? { mode, sources: [] } : { mode };
   }
@@ -98,6 +100,10 @@ export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: B
       query: {
         reducer: replace<string>,
         default: () => "",
+      },
+      strict: {
+        reducer: replace<boolean>,
+        default: () => false,
       },
       mode: {
         reducer: replace<Mode>,

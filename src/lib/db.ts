@@ -277,3 +277,32 @@ export function runMetrics(since: number) {
 export function dbPing(): void {
   getDb().prepare("SELECT 1").get();
 }
+
+// Retention for checkpoints.db, which otherwise grows forever (~5 KB per node step).
+// A completed run can never be resumed, so its checkpoints are dead weight after a day;
+// failed runs keep theirs for 30 days. The runs rows (and so the per-message traces) stay.
+// Also drops old finished ingest-job rows. Safe to call repeatedly; failures are logged only.
+export function pruneOldData(): { checkpointRuns: number } {
+  try {
+    const d = getDb();
+    const now = Date.now();
+    d.prepare("DELETE FROM ingest_jobs WHERE finished_at IS NOT NULL AND finished_at < ?").run(now - 7 * 86_400_000);
+    const ids = (
+      d.prepare("SELECT id FROM runs WHERE (status = 'ok' AND started_at < ?) OR started_at < ?").all(now - 86_400_000, now - 30 * 86_400_000) as { id: string }[]
+    ).map((r) => r.id);
+    if (ids.length === 0) return { checkpointRuns: 0 };
+    const cp = new DatabaseSync(checkpointPath());
+    try {
+      cp.exec("PRAGMA busy_timeout = 5000");
+      const del = (table: string) => cp.prepare(`DELETE FROM ${table} WHERE thread_id = ?`);
+      const [a, b] = [del("checkpoints"), del("writes")];
+      for (const id of ids) { a.run(id); b.run(id); }
+    } finally {
+      cp.close();
+    }
+    return { checkpointRuns: ids.length };
+  } catch (err) {
+    console.warn("pruneOldData failed:", err instanceof Error ? err.message : err);
+    return { checkpointRuns: 0 };
+  }
+}

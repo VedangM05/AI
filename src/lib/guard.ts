@@ -14,8 +14,12 @@ export function rateLimit(key: string, limit: number, windowMs: number, now = Da
   return { ok: b.count <= limit, retryAfterSec: Math.ceil((b.resetAt - now) / 1000) };
 }
 
+// X-Forwarded-For is client-controlled unless a trusted proxy sets it, so it is only
+// used when TRUST_PROXY=1. Otherwise every client shares one bucket (limits become global,
+// which is safe, just coarser).
 export function clientKey(req: Request): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
+  if (process.env.TRUST_PROXY !== "1") return "shared";
+  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "shared";
 }
 
 // HTTP Basic auth, enabled only when both APP_USER and APP_PASSWORD are set.

@@ -187,6 +187,8 @@ export default function ChatPage() {
   const [threadId, setThreadId] = useState<string | null>(null);
   const [failedRunId, setFailedRunId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Strict mode: answer only from the documents (never from general knowledge).
+  const [strict, setStrict] = useState(false);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -231,6 +233,11 @@ export default function ChatPage() {
 
   useEffect(() => {
     void loadThreads();
+    try {
+      setStrict(localStorage.getItem("council-strict") === "1");
+    } catch {
+      // storage unavailable: default to off
+    }
     const saved = localStorage.getItem(THREAD_STORAGE_KEY);
     if (!saved) return;
     void openThread(saved).then((ok) => ok || localStorage.removeItem(THREAD_STORAGE_KEY));
@@ -273,7 +280,7 @@ export default function ChatPage() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(resumeRunId ? { resumeRunId } : { message: messageText, threadId }),
+        body: JSON.stringify(resumeRunId ? { resumeRunId } : { message: messageText, threadId, strict }),
       });
 
       if (!res.ok) {
@@ -409,6 +416,24 @@ export default function ChatPage() {
               <PlusIcon data-icon="inline-start" />
               New chat
             </Button>
+
+          <Button
+            variant={strict ? "default" : "outline"}
+            size="sm"
+            aria-pressed={strict}
+            title="Strict mode: answer only from your documents, never from general knowledge"
+            onClick={() => {
+              setStrict(!strict);
+              try {
+                localStorage.setItem("council-strict", strict ? "0" : "1");
+              } catch {
+                // preference just won't persist
+              }
+            }}
+          >
+            <ShieldCheckIcon data-icon="inline-start" />
+            Strict
+          </Button>
 
           <Sheet
             open={sheetOpen}
