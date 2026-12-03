@@ -127,7 +127,8 @@ npx tsx --env-file=.env.local scripts/eval-router.ts      # kb vs. general routi
 - **Limits** (env overrides in parentheses): 20 chat requests/minute per client
   (`CHAT_PER_MINUTE`), 200 messages/day per session (`DAILY_CHAT_LIMIT`), 4000-character
   messages, 30 uploads/hour (`INGEST_PER_HOUR`), 20 MB uploads (`MAX_UPLOAD_MB`). Limits
-  are in-memory and per process. Provider 429s return HTTP 429 with a `Retry-After`
+  are in-memory and per process, and clients are told apart by `X-Forwarded-For` only when
+  `TRUST_PROXY=1` (otherwise everyone shares one bucket). Provider 429s return HTTP 429 with a `Retry-After`
   parsed from the provider's message; Groq calls retry with backoff first.
 - **Routing**: after retrieval, a router decides whether a question is about your
   documents or general knowledge (`src/lib/rag/route.ts`). Documents questions take the
@@ -137,11 +138,17 @@ npx tsx --env-file=.env.local scripts/eval-router.ts      # kb vs. general routi
   something from the retrieved passages (two adjacent capitalized words, or an identifier
   like `Ferrite-A`) goes to the strict path deterministically; otherwise an LLM decides, and
   any router failure falls back to the strict path. General answers are not fact-checked.
+- **Strict mode**: the "Strict" button in the header (remembered in the browser) makes the
+  assistant answer only from your documents; the router is skipped and general questions get
+  "I don't know". Set `STRICT_ONLY=1` to force it for everyone.
 - **Judge model**: claims are judged by Gemini (`JUDGE_MODEL`, default
   `gemini-3.5-flash-lite`), not the Groq generator, so the two don't share blind spots.
   The free Gemini tier allows 15 requests/minute, so judge calls are spaced
   `JUDGE_MIN_INTERVAL_MS` apart (default 4200; set 0 on a paid key). If Gemini fails it
   falls back to Groq with a warning in the server log.
+- **Retention**: at startup the server deletes checkpoints of completed runs older than a
+  day (a finished run can't be resumed) and of any run older than 30 days, and finished ingest
+  jobs older than a week. Run rows and message traces are kept.
 - **Monitoring**: `GET /api/health` (db + Qdrant, 503 on failure) and `GET
   /api/metrics?hours=24` (run counts, errors, p50/p95 latency, average regenerations,
   refusals).
