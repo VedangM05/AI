@@ -110,6 +110,7 @@ Run the evals (see "Evaluation" below for what they measure):
 ```bash
 npx tsx --env-file=.env.local scripts/evaluate.ts         # ~165 questions, resumable
 npx tsx --env-file=.env.local scripts/eval-verifier.ts    # judge vs. known-wrong answers
+npx tsx --env-file=.env.local scripts/eval-router.ts      # kb vs. general routing
 ```
 
 ## Operations
@@ -128,6 +129,14 @@ npx tsx --env-file=.env.local scripts/eval-verifier.ts    # judge vs. known-wron
   messages, 30 uploads/hour (`INGEST_PER_HOUR`), 20 MB uploads (`MAX_UPLOAD_MB`). Limits
   are in-memory and per process. Provider 429s return HTTP 429 with a `Retry-After`
   parsed from the provider's message; Groq calls retry with backoff first.
+- **Routing**: after retrieval, a router decides whether a question is about your
+  documents or general knowledge (`src/lib/rag/route.ts`). Documents questions take the
+  strict path (evidence only, claim-checked, refuse when unsupported). General questions
+  (capital cities, coding help, chit-chat) are answered by the model and labeled "General
+  knowledge · not from your documents, not verified" with no sources. A question naming
+  something from the retrieved passages (two adjacent capitalized words, or an identifier
+  like `Ferrite-A`) goes to the strict path deterministically; otherwise an LLM decides, and
+  any router failure falls back to the strict path. General answers are not fact-checked.
 - **Judge model**: claims are judged by Gemini (`JUDGE_MODEL`, default
   `gemini-3.5-flash-lite`), not the Groq generator, so the two don't share blind spots.
   The free Gemini tier allows 15 requests/minute, so judge calls are spaced
@@ -213,6 +222,8 @@ shipped with every claim "supported"). Results are cached in `.data/eval/seed<N>
 and each run only asks questions without a result yet, so a provider quota limit just
 pauses it: re-run the same command later (`--max N` caps a run, `--fresh` starts over,
 `--seed` changes the corpus). Fixtures from the eval are deleted from Qdrant afterwards.
+It uploads ~40 fixture files per run, which exceeds the default 30 uploads/hour limit, so
+start the dev server with `INGEST_PER_HOUR=1000` (e.g. in `.env.local`) before running it.
 
 `scripts/eval-verifier.ts` tests the judge directly: 16 hand-written correct/wrong answers
 plus model-generated pairs (a Groq model writes a faithful answer and the same answer with
