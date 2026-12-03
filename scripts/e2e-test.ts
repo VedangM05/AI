@@ -100,11 +100,11 @@ async function ingestFile(path: string, filename: string, mimeType: string) {
   return { ok: res.ok, data };
 }
 
-async function chat(message: string) {
+async function chat(message: string, extra: object = {}) {
   const res = await fetch(`${BASE_URL}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, ...extra }),
   });
   const data = await res.json();
   return { ok: res.ok, data };
@@ -160,6 +160,14 @@ async function main() {
   check("routed to the general path", general.data.mode === "general", String(general.data.mode));
   check("answers from general knowledge (Paris)", /paris/i.test(general.data.reply ?? ""), general.data.reply);
   check("shows no document sources for it", general.data.sources?.length === 0, JSON.stringify(general.data.sources?.length));
+
+  console.log("\nStrict mode (documents only):");
+  const strictGeneral = await chat("What is the capital of France?", { strict: true });
+  check("chat returns 200", strictGeneral.ok, JSON.stringify(strictGeneral.data));
+  check("strict mode takes the documents path", strictGeneral.data.mode === "kb", String(strictGeneral.data.mode));
+  check("strict mode does not answer from general knowledge", !/paris/i.test(strictGeneral.data.reply ?? ""), strictGeneral.data.reply);
+  const strictInCorpus = await chat("What is the secret launch code for Project Ponytail?", { strict: true });
+  check("strict mode still answers document questions", normalizeDashes(strictInCorpus.data.reply ?? "").includes(SECRET_CODE), strictInCorpus.data.reply);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;

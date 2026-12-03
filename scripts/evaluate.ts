@@ -119,6 +119,20 @@ async function cleanupEvalFixtures(): Promise<void> {
   for (const collection of [base, `${base}_cohere`]) await cleanupCollection(collection);
 }
 
+// A per-minute provider limit clears in seconds: wait and retry. A per-day limit won't, so let it surface.
+async function withRateLimitRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = String(err);
+      const wait = msg.match(/try again in (?:(\d+)m)?([\d.]+)s/i);
+      if (i >= attempts || !msg.includes("Chat failed: 429") || /per day|TPD|Daily/i.test(msg) || !wait) throw err;
+      await new Promise((r) => setTimeout(r, Math.min((Number(wait[1] ?? 0) * 60 + Number(wait[2])) * 1000 + 1000, 65_000)));
+    }
+  }
+}
+
 const pct = (a: number, b: number) => (b === 0 ? "n/a" : `${((a / b) * 100).toFixed(1)}% (${a}/${b})`);
 const bar = (done: number, total: number) => {
   const n = Math.round((done / total) * 30);
@@ -191,7 +205,7 @@ async function main() {
           threadId = r.data.threadId;
           cookie = r.cookie;
         }
-        const { data } = await chat(c.question, threadId, cookie);
+        const { data } = await withRateLimitRetry(() => chat(c.question, threadId, cookie));
         const reply = normalizeForMatch(data.reply ?? "");
         const sourceNames = data.sources?.map((s) => s.source) ?? [];
         const refused = REFUSAL_PATTERN.test(reply);
