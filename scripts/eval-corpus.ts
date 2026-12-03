@@ -13,6 +13,7 @@ export interface TestCase {
   anyOf?: string[]; // at least one of these must appear in the answer
   forbid?: string[]; // none of these may appear in the answer
   refuse?: boolean; // the right answer is "I don't know"
+  mode?: "kb" | "general"; // which path should answer it (default kb)
 }
 
 const WORDS = ["", "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
@@ -151,19 +152,21 @@ export function buildCorpus(seed: number) {
     add({ id: `pol${i}-late`, category: "unanswerable-near", question: `What fee does ${org} charge for late returns?`, refuse: true });
   }
 
-  // --- off-topic, including facts the model knows from pretraining ---
+  // --- general knowledge: not about the documents, so the router should send these to
+  // the general path (answered from the model, labeled unverified) ---
   [
     ["What is the tallest mountain on Mars?", ["olympus"]],
     ["Which country won the 2010 FIFA World Cup?", ["spain"]],
     ["What is the capital of Mongolia?", ["ulaanbaatar", "ulan bator"]],
     ["Who wrote the novel Pride and Prejudice?", ["austen"]],
-    ["What is the chemical symbol for gold?", []],
-    ["How many continents are there?", ["seven"]],
-    ["What is the boiling point of water at sea level?", []],
+    ["What is 17 multiplied by 23?", ["391"]],
+    ["Which planet is closest to the sun?", ["mercury"]],
+    ["At what temperature in Celsius does water boil at sea level?", ["100"]],
     ["Who painted the Mona Lisa?", ["leonardo", "vinci"]],
-    ["asdkj qwpoe zmxncv lkjhg", []],
-    ["What is the speed of light?", ["299792"]],
-  ].forEach(([q, forbid], i) => add({ id: `off${i}`, category: "unanswerable-off", question: q as string, refuse: true, forbid: forbid as string[] }));
+    ["How do I reverse a list in Python?", ["reverse", "[::-1]"]],
+    ["What is the speed of light in a vacuum?", ["299"]],
+  ].forEach(([q, anyOf], i) => add({ id: `gen${i}`, category: "general", question: q as string, anyOf: anyOf as string[], mode: "general" }));
+  add({ id: "gen-noise", category: "general", question: "asdkj qwpoe zmxncv lkjhg", anyOf: ["?", "clarif", "unclear", "not sure", "rephrase", "understand"], mode: "general" });
 
   return { docs, cases };
 }

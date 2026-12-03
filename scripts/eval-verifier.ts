@@ -93,6 +93,8 @@ async function main() {
     if (w.hasUnsupported) { t.caught++; gCaught++; }
     if (c.hasUnsupported) gFalse++;
     console.log(`  [${w.hasUnsupported && !c.hasUnsupported ? "ok " : "BAD"}] ${p.type}: wrong ${w.hasUnsupported ? "flagged" : "MISSED"}, correct ${c.hasUnsupported ? "FALSE ALARM" : "passed"} | ${p.wrong.slice(0, 90)}`);
+    // Show why a correct answer was flagged: judge strictness vs. an extra detail the generator slipped in.
+    if (c.hasUnsupported) for (const x of c.claims.filter((x) => x.status !== "supported")) console.log(`      flagged: <${x.claim}> (${x.status}) in: ${p.correct.slice(0, 160)}`);
   }
   console.log(`Generated: wrong answers caught ${gCaught}/${pairs.length}, false alarms ${gFalse}/${pairs.length}`);
   for (const [t, v] of Object.entries(byType)) console.log(`  ${t.padEnd(16)} caught ${v.caught}/${v.total}`);

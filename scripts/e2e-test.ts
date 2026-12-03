@@ -144,14 +144,22 @@ async function main() {
     normalizeDashes(topSource?.text ?? "").includes(SECRET_CODE)
   );
 
-  console.log("\nGuardrail (out-of-corpus question):");
-  const offTopic = await chat("What is the capital of France?");
-  check("chat returns 200", offTopic.ok, JSON.stringify(offTopic.data));
+  console.log("\nGuardrail (question about the documents that they don't answer):");
+  const missing = await chat("Who is the chief financial officer of Project Ponytail?");
+  check("chat returns 200", missing.ok, JSON.stringify(missing.data));
+  check("routed to the strict documents path", missing.data.mode === "kb", String(missing.data.mode));
   check(
-    "does not fabricate an answer (no 'Paris')",
-    typeof offTopic.data.reply === "string" && !/paris/i.test(offTopic.data.reply),
-    offTopic.data.reply
+    "refuses instead of inventing a name",
+    typeof missing.data.reply === "string" && /don.t know|no information|not (?:specified|mentioned|stated|provided)|couldn.t produce/i.test(missing.data.reply),
+    missing.data.reply
   );
+
+  console.log("\nGeneral knowledge (not about the documents):");
+  const general = await chat("What is the capital of France?");
+  check("chat returns 200", general.ok, JSON.stringify(general.data));
+  check("routed to the general path", general.data.mode === "general", String(general.data.mode));
+  check("answers from general knowledge (Paris)", /paris/i.test(general.data.reply ?? ""), general.data.reply);
+  check("shows no document sources for it", general.data.sources?.length === 0, JSON.stringify(general.data.sources?.length));
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exitCode = 1;

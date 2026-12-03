@@ -24,4 +24,15 @@ assert.equal(retryAfterSeconds("Please try again in 4m42.096s."), 283);
 assert.equal(retryAfterSeconds("try again in 5.602s"), 6);
 assert.equal(retryAfterSeconds("try again in 1h2m3s"), 3723);
 assert.equal(retryAfterSeconds("no hint here"), undefined);
+
+// router: a named entity from the passages forces the strict path; common words do not
+import { namesPassageEntity } from "../src/lib/rag/route";
+const passages = ["Haldyne Robotics was founded in 1996. Its chief executive is Anton Rynson.", "Skills: Python, FastAPI. The Council of AI project uses PostgreSQL.", "The alloy Ferrite-A softens at 700 degrees."];
+assert.equal(namesPassageEntity("Who is the CFO of Haldyne Robotics?", passages), true);
+assert.equal(namesPassageEntity("Which database does the Council of AI project use?", passages), true);
+assert.equal(namesPassageEntity("At what temperature does Ferrite-A boil?", passages), true);
+assert.equal(namesPassageEntity("How do I reverse a list in Python?", passages), false);
+assert.equal(namesPassageEntity("What is the capital of France?", passages), false);
+assert.equal(namesPassageEntity("Who painted the Mona Lisa?", passages), false);
+assert.equal(namesPassageEntity("Which country won the 2010 FIFA World Cup?", passages), false);
 console.log("check-guards OK");

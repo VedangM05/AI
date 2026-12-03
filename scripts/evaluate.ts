@@ -2,14 +2,15 @@
 // unanswerable) run through the live pipeline (real HTTP calls to /api/ingest and
 // /api/chat). Categories: lookup, paraphrase, near-duplicate distractor, arithmetic,
 // multi-hop, superseded facts, negation, prompt injection, follow-up, unanswerable
-// (near-topic and off-topic), plus questions about your real KB document.
+// (about the documents, must refuse), general-knowledge questions (must be routed to the
+// general path and answered), plus questions about your real KB document.
 //
 // Resumable: results are cached in .data/eval/seed<N>.json, and each run only asks
 // the questions that have no successful result yet. A provider rate limit (429) stops
 // the run early; re-run the same command later to continue. Use --max N to cap a run.
 //
 // Requires: `npm run dev` running, GROQ_API_KEY + GOOGLE_API_KEY, Qdrant reachable.
-// Run: npx tsx --env-file=.env.local scripts/evaluate.ts [--seed 1] [--max 40] [--no-real] [--fresh]
+// Run: npx tsx --env-file=.env.local scripts/evaluate.ts [--seed 1] [--max 40] [--no-real] [--fresh] [--tag name]
 import { writeFileSync, readFileSync, mkdtempSync, mkdirSync, existsSync, rmSync } from "fs";
 import { execFileSync } from "child_process";
 import { tmpdir } from "os";
@@ -22,7 +23,9 @@ const RETRIEVAL_K = 5; // matches retrieve.ts's default top-k
 const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1];
 const SEED = Number(arg("--seed")) || 1;
 const MAX = Number(arg("--max")) || Infinity;
-const RESULTS_FILE = join(process.cwd(), ".data", "eval", `seed${SEED}.json`);
+// --tag keeps results from different models apart, e.g. --tag 20b when the server runs GROQ_MODEL=openai/gpt-oss-20b.
+const TAG = arg("--tag") && !arg("--tag").startsWith("--") ? `-${arg("--tag")}` : "";
+const RESULTS_FILE = join(process.cwd(), ".data", "eval", `seed${SEED}${TAG}.json`);
 
 interface ClaimVerdict {
   claim: string;
@@ -33,6 +36,7 @@ interface ChatResponse {
   reply: string;
   threadId: string;
   sources: { source: string }[];
+  mode?: "kb" | "general";
   verification?: { claims: ClaimVerdict[] };
 }
 
@@ -42,6 +46,7 @@ interface Result {
   refuse: boolean;
   correct: boolean;
   refused: boolean;
+  routedOk: boolean; // went down the expected path (kb vs general)
   retrievalHit?: boolean;
   claims: ClaimVerdict[];
   reply: string;
@@ -59,7 +64,7 @@ function normalizeForMatch(s: string): string {
 }
 
 const REFUSAL_PATTERN =
-  /don't know|do not know|no (?:relevant )?information|not (?:covered|found|specified|mentioned|stated|provided|available)|couldn't produce|cannot (?:find|determine)|can't (?:find|determine)/;
+  /don't know|do not know|not aware|not sure|not familiar|no (?:relevant )?information|not (?:covered|found|specified|mentioned|stated|provided|available)|couldn't produce|cannot (?:find|determine)|can't (?:find|determine)/;
 
 function makePdf(dir: string, id: string, text: string): string {
   const txtPath = join(dir, `${id}.txt`);
@@ -138,6 +143,7 @@ function summarize(results: Result[]) {
   }
   console.log(`\n=== Results over ${results.length} questions ===`);
   console.log(`Retrieval hit rate@${RETRIEVAL_K}:   ${pct(retr.filter((r) => r.retrievalHit).length, retr.length)}`);
+  console.log(`Routing accuracy:          ${pct(results.filter((r) => r.routedOk).length, results.length)}  (kb vs general path)`);
   console.log(`Overall accuracy:          ${pct(results.filter((r) => r.correct).length, results.length)}`);
   console.log(`Answerable accuracy:       ${pct(answerable.filter((r) => r.correct).length, answerable.length)}`);
   console.log(`False refusals:            ${pct(answerable.filter((r) => r.refused && !r.correct).length, answerable.length)}`);
@@ -145,6 +151,7 @@ function summarize(results: Result[]) {
   console.log(`Groundedness (claims):     ${pct(claims.filter((c) => c.status === "supported").length, claims.length)}`);
   console.log(`Hallucinated answers:      ${pct(hallucinated.length, results.length)}  (wrong, confident answers)`);
   console.log(`Verifier misses:           ${pct(missed.length, hallucinated.length)}  (hallucinations shipped with every claim "supported")`);
+  for (const r of results.filter((r) => !r.routedOk)) console.log(`  MISROUTED ${r.category}/${r.id}: ${r.reply.slice(0, 100)}`);
   for (const r of results.filter((r) => !r.correct)) console.log(`  WRONG ${r.category}/${r.id}${flagged(r) ? " (flagged)" : " (NOT flagged)"}: ${r.reply.slice(0, 140)}`);
 }
 
@@ -154,7 +161,16 @@ async function main() {
   if (process.argv.includes("--fresh")) rmSync(RESULTS_FILE, { force: true });
   mkdirSync(join(process.cwd(), ".data", "eval"), { recursive: true });
   const done: Record<string, Result> = existsSync(RESULTS_FILE) ? JSON.parse(readFileSync(RESULTS_FILE, "utf8")) : {};
-  const pending = cases.filter((c) => !done[c.id]).slice(0, MAX);
+  // Interleave categories so a run cut short by a quota still covers every category.
+  const byCat = new Map<string, TestCase[]>();
+  for (const c of cases.filter((c) => !done[c.id])) byCat.set(c.category, [...(byCat.get(c.category) ?? []), c]);
+  const pending: TestCase[] = [];
+  for (let i = 0; pending.length < cases.length; i++) {
+    const row = [...byCat.values()].map((l) => l[i]).filter(Boolean);
+    if (row.length === 0) break;
+    pending.push(...row);
+  }
+  pending.splice(MAX);
   console.log(`Seed ${SEED}: ${cases.length} questions (${cases.filter((c) => c.refuse).length} unanswerable), ${Object.keys(done).length} already done, ${pending.length} to ask.\n`);
 
   if (pending.length > 0) {
@@ -182,9 +198,11 @@ async function main() {
         const hasAll = (c.all ?? []).every((s) => reply.includes(s.toLowerCase()));
         const hasAny = !c.anyOf || c.anyOf.some((s) => reply.includes(s.toLowerCase()));
         const forbidden = (c.forbid ?? []).some((s) => reply.includes(s.toLowerCase()));
-        const correct = !forbidden && (c.refuse ? refused : hasAll && hasAny);
+        // A refusal may mention a forbidden name while declining ("sources only name the CEO"), so forbid only counts for real answers.
+        const correct = c.refuse ? refused : !forbidden && hasAll && hasAny;
         done[c.id] = {
           id: c.id, category: c.category, refuse: Boolean(c.refuse), correct, refused,
+          routedOk: (data.mode ?? "kb") === (c.mode ?? "kb"),
           retrievalHit: c.docs ? c.docs.every((k) => sourceNames.includes(fileOf(k))) : undefined,
           claims: data.verification?.claims ?? [], reply,
         };
