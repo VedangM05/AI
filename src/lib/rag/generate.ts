@@ -41,3 +41,17 @@ export async function generateAnswer(
   const response = await llm.invoke([systemMessage, ...messages]);
   return response.content as string;
 }
+
+// Used only when the router decides a question isn't about the user's documents.
+// The reply is labeled "general knowledge, not verified" in the UI.
+export async function generateGeneralAnswer(
+  messages: BaseMessage[],
+  providerConfig: ProviderConfig = DEFAULT_PROVIDER
+): Promise<string> {
+  const system = new SystemMessage(
+    "You are a helpful, concise assistant. Answer from your general knowledge. If you are not sure, say so rather than guessing. " +
+      "Do not claim to have read any documents; this answer does not come from the user's knowledge base."
+  );
+  const response = await createLLM(providerConfig).invoke([system, ...messages]);
+  return response.content as string;
+}

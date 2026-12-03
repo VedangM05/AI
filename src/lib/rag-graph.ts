@@ -2,7 +2,8 @@ import { StateGraph, END, START } from "@langchain/langgraph";
 import { BaseMessage, AIMessage, HumanMessage } from "@langchain/core/messages";
 import { retrieve } from "./rag/retrieve";
 import { rewriteQuery } from "./rag/rewrite";
-import { generateAnswer } from "./rag/generate";
+import { generateAnswer, generateGeneralAnswer } from "./rag/generate";
+import { routeQuestion, Mode } from "./rag/route";
 import { verifyAnswer, VerificationResult } from "./rag/verify";
 import { ScoredChunk } from "./rag/vectorstore";
 import { ProviderConfig } from "./llm";
@@ -24,6 +25,7 @@ function replace<T>(_previous: T, next: T): T {
 export interface RagState {
   messages: BaseMessage[];
   query: string;
+  mode: Mode;
   sources: ScoredChunk[];
   draftAnswer: string;
   verification: VerificationResult | null;
@@ -39,16 +41,28 @@ function lastUserQuery(messages: BaseMessage[]): string {
   return "";
 }
 
-// retrieve -> generate -> verify -> (unsupported claims left && retries remain
-// ? back to generate : finalize). Caps at MAX_REGENERATIONS retries, then ships
-// the best attempt with whatever's still unsupported visibly flagged, rather
-// than looping forever chasing a perfectly grounded answer.
+// retrieve -> route -> either
+//   general: answer from the model (unverified, labeled as such) -> finalize, or
+//   kb: generate -> verify -> (unsupported claims left && retries remain ? back to
+//   generate : finalize). Caps at MAX_REGENERATIONS retries, then refuses or ships
+//   the best attempt with what's still unsupported flagged, rather than looping forever.
 export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: BaseCheckpointSaver) {
   async function retrieveNode(state: RagState): Promise<Partial<RagState>> {
     const original = lastUserQuery(state.messages);
     const query = original ? await rewriteQuery(state.messages, providerConfig) : "";
     const sources = query ? await retrieve(query, 5) : [];
     return { sources, query };
+  }
+
+  // kb: strict grounded path. general: answer from the model, drop the unrelated
+  // retrieved sources so the UI doesn't present them as evidence.
+  async function routeNode(state: RagState): Promise<Partial<RagState>> {
+    const mode = await routeQuestion(state.query, state.sources);
+    return mode === "general" ? { mode, sources: [] } : { mode };
+  }
+
+  async function answerGeneralNode(state: RagState): Promise<Partial<RagState>> {
+    return { draftAnswer: await generateGeneralAnswer(state.messages, providerConfig), generationCount: 1 };
   }
 
   async function generateNode(state: RagState): Promise<Partial<RagState>> {
@@ -85,6 +99,10 @@ export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: B
         reducer: replace<string>,
         default: () => "",
       },
+      mode: {
+        reducer: replace<Mode>,
+        default: () => "kb" as Mode,
+      },
       sources: {
         reducer: replace<ScoredChunk[]>,
         default: () => [],
@@ -104,11 +122,18 @@ export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: B
     },
   })
     .addNode("retrieve", retrieveNode)
+    .addNode("route", routeNode)
+    .addNode("answerGeneral", answerGeneralNode)
     .addNode("generate", generateNode)
     .addNode("verify", verifyNode)
     .addNode("finalize", finalizeNode)
     .addEdge(START, "retrieve")
-    .addEdge("retrieve", "generate")
+    .addEdge("retrieve", "route")
+    .addConditionalEdges("route", (state: RagState) => (state.mode === "general" ? "answerGeneral" : "generate"), {
+      answerGeneral: "answerGeneral",
+      generate: "generate",
+    })
+    .addEdge("answerGeneral", "finalize")
     .addEdge("generate", "verify")
     .addConditionalEdges("verify", routeAfterVerify, { generate: "generate", finalize: "finalize" })
     .addEdge("finalize", END);

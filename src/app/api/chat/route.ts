@@ -26,6 +26,7 @@ const ragGraph = createRagGraph(undefined, SqliteSaver.fromConnString(checkpoint
 
 function eventDetail(node: string, patch: Partial<RagState>): Record<string, unknown> {
   if (node === "retrieve") return { query: patch.query, sources: patch.sources?.length ?? 0 };
+  if (node === "route") return { mode: patch.mode };
   if (node === "generate") return { attempt: patch.generationCount, chars: patch.draftAnswer?.length ?? 0 };
   if (node === "verify") {
     const v = patch.verification;
@@ -178,7 +179,7 @@ export async function POST(req: NextRequest) {
     appendMessage(threadId, { role: "assistant", content: reply, sources, verification, runId });
 
     return withSessionCookie(
-      NextResponse.json({ reply, threadId, sources, verification, trace }),
+      NextResponse.json({ reply, threadId, sources, verification, trace, mode: result.state.mode }),
       sessionId
     );
   } catch (err) {
