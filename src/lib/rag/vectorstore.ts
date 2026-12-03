@@ -84,3 +84,46 @@ export async function queryTopK(
     payload: pt.payload as unknown as ChunkPayload,
   }));
 }
+
+const PROVIDERS: EmbeddingProvider[] = ["gemini", "cohere"];
+
+// Re-ingesting a file replaces it: drop every existing point for this source first.
+export async function deleteBySource(source: string): Promise<void> {
+  for (const provider of PROVIDERS) {
+    const name = collectionName(provider);
+    if (!(await getClient().collectionExists(name)).exists) continue;
+    await getClient().delete(name, { wait: true, filter: { must: [{ key: "source", match: { value: source } }] } });
+  }
+}
+
+export interface DocumentInfo {
+  source: string;
+  type: ChunkPayload["type"];
+  chunks: number;
+  provider: EmbeddingProvider;
+}
+
+export async function listDocuments(): Promise<DocumentInfo[]> {
+  const docs = new Map<string, DocumentInfo>();
+  for (const provider of PROVIDERS) {
+    const name = collectionName(provider);
+    if (!(await getClient().collectionExists(name)).exists) continue;
+    let offset: string | number | null | undefined;
+    do {
+      const page = await getClient().scroll(name, { limit: 500, offset: offset ?? undefined, with_payload: ["source", "type"], with_vector: false });
+      for (const pt of page.points) {
+        const { source, type } = pt.payload as unknown as ChunkPayload;
+        const key = `${provider}:${source}`;
+        const d = docs.get(key) ?? { source, type, chunks: 0, provider };
+        d.chunks++;
+        docs.set(key, d);
+      }
+      offset = page.next_page_offset as string | number | null | undefined;
+    } while (offset !== null && offset !== undefined);
+  }
+  return [...docs.values()].sort((a, b) => a.source.localeCompare(b.source));
+}
+
+export async function pingQdrant(): Promise<void> {
+  await getClient().getCollections();
+}

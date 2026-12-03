@@ -58,7 +58,16 @@ async function embedWithGeminiQuery(text: string): Promise<number[]> {
 // Cohere fallback, called via plain fetch (no SDK) — @langchain/cohere requires a
 // @langchain/core peer version that conflicts with @langchain/google-genai's exact
 // pin, and this is a rarely-used fallback path that doesn't need a full wrapper.
+const COHERE_MAX_BATCH = 96; // Cohere rejects more than 96 texts per request.
 async function cohereEmbed(texts: string[], inputType: "search_document" | "search_query"): Promise<number[][]> {
+  const out: number[][] = [];
+  for (let i = 0; i < texts.length; i += COHERE_MAX_BATCH) {
+    out.push(...(await cohereEmbedBatch(texts.slice(i, i + COHERE_MAX_BATCH), inputType)));
+  }
+  return out;
+}
+
+async function cohereEmbedBatch(texts: string[], inputType: "search_document" | "search_query"): Promise<number[][]> {
   const apiKey = process.env.COHERE_API_KEY;
   if (!apiKey) {
     throw new Error("Gemini embedding failed and COHERE_API_KEY is not set, so there's no fallback.");
@@ -97,6 +106,10 @@ export async function embedDocuments(texts: string[]): Promise<EmbedResult> {
     console.error("Gemini embedding failed, falling back to Cohere:", err);
     return { vectors: await cohereEmbed(texts, "search_document"), provider: "cohere" };
   }
+}
+
+export async function embedQueryCohere(text: string): Promise<number[]> {
+  return (await cohereEmbed([text], "search_query"))[0];
 }
 
 // Query-side: embed a single question, falling back to Cohere if Gemini fails.

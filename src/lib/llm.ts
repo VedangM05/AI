@@ -22,8 +22,10 @@ export function createLLM(config: ProviderConfig): BaseChatModel {
     case "groq":
       return new ChatGroq({
         apiKey: config.apiKey || process.env.GROQ_API_KEY,
-        model: config.model || "openai/gpt-oss-120b",
+        // GROQ_MODEL overrides every call, e.g. to run evals on a model with spare quota.
+        model: process.env.GROQ_MODEL || config.model || "openai/gpt-oss-120b",
         temperature,
+        maxRetries: 3, // exponential backoff on transient 429/5xx; daily-quota errors still surface
       });
 
     case "openai":
@@ -38,6 +40,7 @@ export function createLLM(config: ProviderConfig): BaseChatModel {
         apiKey: config.apiKey || process.env.GOOGLE_API_KEY,
         model: config.model || "gemini-3.6-flash",
         temperature,
+        maxRetries: 1, // fail fast on 429/503 so callers can fall back, not stall for minutes
       });
 
     case "ollama":

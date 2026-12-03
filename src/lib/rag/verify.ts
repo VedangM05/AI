@@ -2,11 +2,34 @@ import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { createLLM, ProviderConfig } from "../llm";
 import { ScoredChunk } from "./vectorstore";
 
-const DEFAULT_PROVIDER: ProviderConfig = {
-  type: "groq",
-  model: "openai/gpt-oss-120b",
-  temperature: 0,
-};
+const GROQ_JUDGE: ProviderConfig = { type: "groq", model: "openai/gpt-oss-120b", temperature: 0 };
+
+// The judge runs on a different model family than the generator (Groq), so the two
+// don't share blind spots. Falls back to Groq when there's no Google key or Gemini fails.
+export const JUDGE_PROVIDER: ProviderConfig = process.env.GOOGLE_API_KEY
+  ? { type: "gemini", model: process.env.JUDGE_MODEL || "gemini-3.5-flash-lite", temperature: 0 }
+  : GROQ_JUDGE;
+
+// Gemini's free tier allows 15 requests/minute per model. Space judge calls out so
+// bursts don't 429 (and silently fall back to the generator's model family). Paid
+// keys can set JUDGE_MIN_INTERVAL_MS=0.
+let nextSlot = 0;
+async function paced(config: ProviderConfig): Promise<void> {
+  if (config.type !== "gemini") return;
+  const interval = Number(process.env.JUDGE_MIN_INTERVAL_MS ?? 4200);
+  const at = Math.max(Date.now(), nextSlot);
+  nextSlot = at + interval;
+  if (at > Date.now()) await new Promise((r) => setTimeout(r, at - Date.now()));
+}
+
+// Gemini 3 models may return content as an array of blocks instead of a string.
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((b) => (typeof b === "string" ? b : (b as { text?: string })?.text ?? "")).join("");
+  }
+  return String(content ?? "");
+}
 
 type ClaimStatus = "supported" | "unsupported" | "partially_supported";
 
@@ -40,9 +63,10 @@ async function decomposeClaims(answer: string, providerConfig: ProviderConfig): 
       "or just asks a clarifying question), return an empty array. Respond with ONLY a JSON array " +
       "of strings — no markdown, no explanation."
   );
+  await paced(providerConfig);
   const response = await llm.invoke([system, new HumanMessage(answer)]);
   try {
-    const parsed = parseJsonArray(response.content as string);
+    const parsed = parseJsonArray(textOf(response.content));
     return parsed.filter((c): c is string => typeof c === "string");
   } catch {
     // Defensive fallback: treat the whole answer as one claim rather than
@@ -60,7 +84,9 @@ async function judgeClaims(
 ): Promise<ClaimVerdict[]> {
   if (claims.length === 0) return [];
 
-  const evidence = chunks.map((c, i) => `[${i + 1}] ${c.payload.text}`).join("\n\n");
+  // Include the source name, as the generator sees it: answers often attribute
+  // claims ("According to x.pdf, ..."), which are unverifiable without it.
+  const evidence = chunks.map((c, i) => `[${i + 1}] (source: ${c.payload.source})\n${c.payload.text}`).join("\n\n");
   const llm = createLLM(providerConfig);
   const system = new SystemMessage(
     `You are a strict fact-checker. For each numbered claim below, judge whether the evidence entails it. Respond with ONLY a JSON array, one object per claim, in the same order: [{"claim": "...", "status": "supported" | "unsupported" | "partially_supported"}].
@@ -74,9 +100,11 @@ ${evidence || "(none)"}
 Claims:
 ${claims.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
   );
-  const response = await llm.invoke([system]);
+  // Gemini rejects a request with no user turn, so the instructions go in a human message too.
+  await paced(providerConfig);
+  const response = await llm.invoke([system, new HumanMessage("Judge each claim now.")]);
   try {
-    const parsed = parseJsonArray(response.content as string) as Array<{
+    const parsed = parseJsonArray(textOf(response.content)) as Array<{
       claim?: unknown;
       status?: unknown;
     }>;
@@ -98,7 +126,21 @@ ${claims.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
 export async function verifyAnswer(
   answer: string,
   chunks: ScoredChunk[],
-  providerConfig: ProviderConfig = DEFAULT_PROVIDER
+  providerConfig: ProviderConfig = JUDGE_PROVIDER
+): Promise<VerificationResult> {
+  try {
+    return await runVerification(answer, chunks, providerConfig);
+  } catch (err) {
+    if (providerConfig.type === "groq") throw err;
+    console.warn("Judge model failed, falling back to Groq:", err instanceof Error ? err.message : err);
+    return runVerification(answer, chunks, GROQ_JUDGE);
+  }
+}
+
+export async function runVerification(
+  answer: string,
+  chunks: ScoredChunk[],
+  providerConfig: ProviderConfig
 ): Promise<VerificationResult> {
   const claims = await decomposeClaims(answer, providerConfig);
   const verdicts = await judgeClaims(claims, chunks, providerConfig);

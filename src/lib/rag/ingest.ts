@@ -5,7 +5,7 @@ import { PDFParse } from "pdf-parse";
 import { HumanMessage } from "@langchain/core/messages";
 import { createLLM } from "../llm";
 import { embedDocuments } from "./embeddings";
-import { upsertChunks, ChunkPayload } from "./vectorstore";
+import { upsertChunks, deleteBySource, ChunkPayload } from "./vectorstore";
 
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
@@ -16,6 +16,24 @@ const IMAGE_MIME: Record<string, string> = {
 };
 
 const MAX_CHUNK_CHARS = 1500;
+
+// Sentence splitting can't shrink punctuation-free text (tables, lists, code,
+// gibberish), which used to yield chunks 3x over budget and blow LLM token
+// limits at generation time. Falls back to whitespace so no piece exceeds maxChars.
+function splitOnWords(text: string, maxChars: number): string[] {
+  const out: string[] = [];
+  let buf = "";
+  for (const word of text.split(/\s+/)) {
+    if (buf && buf.length + 1 + word.length > maxChars) {
+      out.push(buf);
+      buf = word;
+    } else {
+      buf = buf ? `${buf} ${word}` : word;
+    }
+  }
+  if (buf) out.push(buf);
+  return out;
+}
 
 // Paragraph-based chunker: keeps whole paragraphs together up to a size budget;
 // only falls back to sentence-splitting a paragraph that overflows the budget alone.
@@ -37,7 +55,9 @@ export function chunkText(text: string, maxChars = MAX_CHUNK_CHARS): string[] {
   for (const paragraph of paragraphs) {
     if (paragraph.length > maxChars) {
       flush();
-      const sentences = paragraph.split(/(?<=[.!?])\s+/);
+      const sentences = paragraph
+        .split(/(?<=[.!?])\s+/)
+        .flatMap((sentence) => (sentence.length > maxChars ? splitOnWords(sentence, maxChars) : [sentence]));
       let buf = "";
       for (const sentence of sentences) {
         const candidate = buf ? `${buf} ${sentence}` : sentence;
@@ -129,6 +149,8 @@ export async function ingestBuffer(buffer: Buffer, filename: string): Promise<In
     payload: { source: filename, chunkIndex: i, text, type } satisfies ChunkPayload,
   }));
 
+  // Embedding succeeded, so now swap out any earlier copy of this file (no duplicates).
+  await deleteBySource(filename);
   await upsertChunks(provider, points);
   return { source: filename, type, chunksUpserted: points.length, embeddingProvider: provider };
 }
