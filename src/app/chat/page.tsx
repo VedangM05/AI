@@ -176,7 +176,7 @@ const THREAD_STORAGE_KEY = "council-thread-id";
 const GREETING: ChatMessage = {
   role: "assistant",
   content:
-    "Hi! Ask me a question and I'll answer using evidence retrieved from the ingested corpus, with sources cited below each answer. Use \"Add to knowledge base\" to ingest a PDF or image first.",
+    "Hi! Ask about your documents and I'll answer only from retrieved evidence, with sources cited and every claim checked. Other questions get a general-knowledge answer, labeled as unverified. Use \"Add to knowledge base\" to ingest a PDF or image first.",
 };
 
 export default function ChatPage() {
@@ -507,6 +507,12 @@ export default function ChatPage() {
                             <span className="whitespace-pre-wrap break-words">{m.content}</span>
                           </BubbleContent>
                         </Bubble>
+
+                        {m.trace?.events.some((e) => e.node === "route" && e.detail.mode === "general") && (
+                          <Badge variant="secondary" className="w-fit">
+                            General knowledge · not from your documents, not verified
+                          </Badge>
+                        )}
 
                         {m.sources && m.sources.length > 0 && (
                           <Collapsible>
