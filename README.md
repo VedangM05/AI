@@ -17,14 +17,26 @@ with sources cited and a claim-level groundedness check under every answer.
 - **Phase 3 — Verification**: done. Every answer is decomposed into atomic claims and
   each claim is checked for entailment against the retrieved evidence (LLM-as-judge,
   FActScore-style). If any claim comes back unsupported, the graph regenerates the
-  answer with that feedback (capped at 2 retries), then ships the best attempt with
-  whatever's still unsupported visibly flagged rather than looping forever. The chat
+  answer with that feedback (capped at 2 retries). If fewer than half the claims are
+  supported after the retries, it refuses ("I couldn't produce an answer I could
+  verify...") instead of shipping a guess; otherwise it ships the best attempt with
+  the unsupported claims flagged. Follow-up questions are rewritten into standalone
+  search queries (`rag/rewrite.ts`) before retrieval. There is no retrieval score
+  cutoff: measured Gemini cosine scores for gibberish (~0.6) overlapped in-domain
+  ones (0.5-0.68), so a threshold can't separate them; the verifier does that job. The chat
   UI shows a "N/M claims grounded" badge with a tooltip and an expandable per-claim
   breakdown. `scripts/evaluate.ts` runs a labeled Q&A set through the pipeline and
   reports Retrieval Precision@k, Groundedness Score, Hallucination Rate, and
   end-to-end QA accuracy. Not built: a separate NLI model for entailment (uses the
   same LLM-as-judge as generation, documented as a stretch goal) and an aggregate
   eval dashboard page.
+
+- **Conversation history, run recorder, checkpoints**: done. Chats persist in a local
+  SQLite file (`.data/council.db`, gitignored) under an anonymous cookie-scoped
+  session; the `/chat` sidebar lists past threads and reopens them. Every graph run is
+  recorded node by node (timings + details, shown as a "Run trace" under each answer)
+  and checkpointed to `.data/checkpoints.db`, so a run that fails mid-flight shows a
+  "Resume from checkpoint" button instead of starting over.
 
 ## Setup
 
@@ -78,11 +90,55 @@ Sanity-check the paragraph chunker without any API keys or services:
 npx tsx scripts/check-chunker.ts
 ```
 
-Run the eval suite (ingests its own labeled fixtures, needs the dev server + Qdrant
-up — see "Evaluation" below for what it measures):
+Run the end-to-end suite and the stress/pipeline test (long PDF with buried facts +
+gibberish PDF; checks ingest, retrieval, history, recorder and resume). Both need the
+dev server + Qdrant up and remove their own fixtures from Qdrant when done:
 ```bash
-npx tsx --env-file=.env.local scripts/evaluate.ts
+npx tsx --env-file=.env.local scripts/e2e-test.ts
+npx tsx --env-file=.env.local scripts/pipeline-test.ts --pages 30
 ```
+
+Run the live guard test (async ingest, dedupe, document delete, size caps, rate limit,
+health/metrics, and Basic auth when `APP_USER`/`APP_PASSWORD` are set). It trips the chat
+rate limiter on purpose, so wait about a minute before running other tests:
+```bash
+npx tsx scripts/check-guards.ts                      # offline
+npx tsx --env-file=.env.local scripts/guards-test.ts # needs dev server + Qdrant
+```
+
+Run the evals (see "Evaluation" below for what they measure):
+```bash
+npx tsx --env-file=.env.local scripts/evaluate.ts         # ~165 questions, resumable
+npx tsx --env-file=.env.local scripts/eval-verifier.ts    # judge vs. known-wrong answers
+```
+
+## Operations
+
+- **Documents**: `GET /api/documents` lists the knowledge base, `DELETE
+  /api/documents?source=name.pdf` removes one; both are in the "Add to knowledge base"
+  panel. Re-ingesting a filename *replaces* it (no duplicates). `POST /api/ingest?async=1`
+  returns `202 {jobId}` immediately and ingests in the background (poll
+  `GET /api/ingest?jobId=`); the UI uses this. Background jobs need a persistent Node
+  server (`next start`), not a serverless deployment.
+- **Access control**: set `APP_USER` and `APP_PASSWORD` to require HTTP Basic auth on
+  every page and API route (`src/proxy.ts`). `/api/health` stays open. This is a single
+  shared login, not per-user accounts; sessions are still anonymous cookies.
+- **Limits** (env overrides in parentheses): 20 chat requests/minute per client
+  (`CHAT_PER_MINUTE`), 200 messages/day per session (`DAILY_CHAT_LIMIT`), 4000-character
+  messages, 30 uploads/hour (`INGEST_PER_HOUR`), 20 MB uploads (`MAX_UPLOAD_MB`). Limits
+  are in-memory and per process. Provider 429s return HTTP 429 with a `Retry-After`
+  parsed from the provider's message; Groq calls retry with backoff first.
+- **Judge model**: claims are judged by Gemini (`JUDGE_MODEL`, default
+  `gemini-3.5-flash-lite`), not the Groq generator, so the two don't share blind spots.
+  The free Gemini tier allows 15 requests/minute, so judge calls are spaced
+  `JUDGE_MIN_INTERVAL_MS` apart (default 4200; set 0 on a paid key). If Gemini fails it
+  falls back to Groq with a warning in the server log.
+- **Monitoring**: `GET /api/health` (db + Qdrant, 503 on failure) and `GET
+  /api/metrics?hours=24` (run counts, errors, p50/p95 latency, average regenerations,
+  refusals).
+- **CI**: `.github/workflows/ci.yml` runs typecheck, lint, the offline checks and the
+  build on every push. The live suites need keys, Qdrant and macOS `cupsfilter`, so they
+  are run locally, not in CI.
 
 ## Architecture
 
@@ -113,9 +169,13 @@ User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts 
 - `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → generate → verify,
   with a conditional edge back to generate for bounded regeneration; this is what
   `/api/chat` invokes.
-- `src/app/chat/page.tsx` — shadcn/ui chat interface (message list, citation
-  collapsibles, groundedness badge + tooltip, upload sheet).
+- `src/lib/db.ts` — SQLite (`node:sqlite`) store for sessions, threads, messages and
+  per-run event traces.
+- `src/app/chat/page.tsx` — shadcn/ui chat interface (thread sidebar, message list,
+  citation collapsibles, groundedness badge + tooltip, run trace, upload sheet).
 - `scripts/evaluate.ts` — labeled-Q&A eval harness (see "Evaluation" below).
+- `scripts/e2e-test.ts`, `scripts/pipeline-test.ts`, `scripts/check-chunker.ts` —
+  end-to-end, stress, and chunker self-checks.
 
 ## Embedding fallback
 
@@ -132,40 +192,37 @@ mixing them in one Qdrant collection would make similarity search silently retur
 garbage instead of erroring, which is worse than the rate limit it would "fix".
 So each provider gets its own collection (`council_of_ai_corpus` for Gemini,
 `council_of_ai_corpus_cohere` for Cohere), and ingestion/retrieval always use both
-sides of the *same* provider for a given operation. The honest limitation: if
-Gemini is down at query time but a document was only ever ingested via Gemini
-(the common case), that query won't find it — Cohere's collection only has
-whatever was ingested while Gemini was *also* down. `IngestResult.embeddingProvider`
+sides of the *same* provider for a given operation. Retrieval searches both collections (when `COHERE_API_KEY` is set) and merges by
+score, so documents ingested during a Gemini outage are still found. The
+limitation: if Gemini is down at query time, Cohere's collection only has whatever
+was ingested while Gemini was *also* down, and cross-model scores aren't strictly
+comparable. `IngestResult.embeddingProvider`
 tells you which provider a given `/api/ingest` call actually used.
 
 ## Evaluation
 
-`scripts/evaluate.ts` runs a small hand-built, labeled Q&A set through the live
-pipeline (real HTTP calls to `/api/ingest` and `/api/chat`, same as
-`scripts/e2e-test.ts`) and reports four metrics:
+`scripts/evaluate.ts` generates ~37 small fictional documents and ~165 labeled questions
+(a third unanswerable) from a seed, ingests them under `eval-*` filenames, and runs the
+questions through the live pipeline. Categories: lookup, paraphrase, near-duplicate
+distractors, arithmetic, multi-hop across documents, superseded facts, negation, prompt
+injection inside a document, follow-ups needing query rewriting, unanswerable questions
+(near-topic and off-topic), and questions about your real KB document (the resume).
+It reports retrieval hit rate@5, overall/answerable accuracy, false refusals, correct
+abstention, groundedness, hallucinated answers, and **verifier misses** (wrong answers
+shipped with every claim "supported"). Results are cached in `.data/eval/seed<N>.json`
+and each run only asks questions without a result yet, so a provider quota limit just
+pauses it: re-run the same command later (`--max N` caps a run, `--fresh` starts over,
+`--seed` changes the corpus). Fixtures from the eval are deleted from Qdrant afterwards.
 
-- **Retrieval Precision@k** — for questions with a known source document, the
-  fraction where that document actually appeared in the top-k retrieved chunks.
-- **Groundedness Score** — across all answers' verified claims, the fraction
-  judged `supported` by the evidence (from the same `verify.ts` pass `/api/chat`
-  runs on every real request).
-- **Hallucination Rate** — the fraction of answers that still had at least one
-  unsupported claim after all regeneration retries were exhausted.
-- **End-to-end QA Accuracy** — the fraction of answers that contain the expected
-  fact (or, for the one deliberately out-of-corpus question, correctly refuse).
-
-Each run ingests its own fixtures with a random fact and a random per-run filename
-suffix (e.g. `eval-revenue-8662.pdf`), and **deletes every point from its own prior
-runs** (matching `payload.source` starting with `eval-`) before ingesting new ones.
-Both matter for reproducibility: the eval facts all follow near-identical sentence
-templates ("X stands Y meters tall", "X softens at Y degrees"), so without cleanup
-they cluster tightly enough in embedding space that a stale fixture from an earlier
-run can land in this run's top-k and get reported as a genuine multi-source
-conflict — a real failure mode this script hit and fixed against itself during
-development. Real, non-eval corpus content (different filenames) is never touched.
+`scripts/eval-verifier.ts` tests the judge directly: 16 hand-written correct/wrong answers
+plus model-generated pairs (a Groq model writes a faithful answer and the same answer with
+one injected error: number, name, negation or invented detail; an injection only counts
+if the inserted text is verifiably absent from the passage). It reports the share of wrong
+answers caught and false alarms on correct ones, by error type.
 
 ```bash
 npx tsx --env-file=.env.local scripts/evaluate.ts
+npx tsx --env-file=.env.local scripts/eval-verifier.ts
 ```
 
 ## Troubleshooting
