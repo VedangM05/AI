@@ -149,9 +149,10 @@ export async function ingestBuffer(buffer: Buffer, filename: string): Promise<In
     payload: { source: filename, chunkIndex: i, text, type } satisfies ChunkPayload,
   }));
 
-  // Embedding succeeded, so now swap out any earlier copy of this file (no duplicates).
-  await deleteBySource(filename);
+  // Write the new copy first, then drop older points for this file (no duplicates, and a
+  // failed upsert never loses the existing copy).
   await upsertChunks(provider, points);
+  await deleteBySource(filename, points.map((p) => p.id));
   return { source: filename, type, chunksUpserted: points.length, embeddingProvider: provider };
 }
 

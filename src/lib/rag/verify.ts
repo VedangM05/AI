@@ -123,16 +123,27 @@ ${claims.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
   }
 }
 
+// After the Gemini judge fails (e.g. its free daily quota is spent) skip it for a while
+// instead of paying a pacing delay plus a failed request on every verification.
+let geminiDownUntil = 0;
+function cooldownMs(err: unknown): number {
+  const m = String(err instanceof Error ? err.message : err).match(/retry(?:Delay)?\D{0,6}?([\d.]+)\s*s/i);
+  return Math.min(m ? Number(m[1]) * 1000 : 60_000, 6 * 3_600_000);
+}
+
 export async function verifyAnswer(
   answer: string,
   chunks: ScoredChunk[],
   providerConfig: ProviderConfig = JUDGE_PROVIDER
 ): Promise<VerificationResult> {
+  if (providerConfig.type === "groq" || Date.now() < geminiDownUntil) {
+    return runVerification(answer, chunks, GROQ_JUDGE);
+  }
   try {
     return await runVerification(answer, chunks, providerConfig);
   } catch (err) {
-    if (providerConfig.type === "groq") throw err;
-    console.warn("Judge model failed, falling back to Groq:", err instanceof Error ? err.message : err);
+    geminiDownUntil = Date.now() + cooldownMs(err);
+    console.warn(`Judge model failed, using Groq for ${Math.round((geminiDownUntil - Date.now()) / 1000)}s:`, err instanceof Error ? err.message.slice(0, 160) : err);
     return runVerification(answer, chunks, GROQ_JUDGE);
   }
 }

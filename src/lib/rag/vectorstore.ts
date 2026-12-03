@@ -88,11 +88,19 @@ export async function queryTopK(
 const PROVIDERS: EmbeddingProvider[] = ["gemini", "cohere"];
 
 // Re-ingesting a file replaces it: drop every existing point for this source first.
-export async function deleteBySource(source: string): Promise<void> {
+// `keepIds` are points just written for this source; everything else under it is removed,
+// so a failed upsert never leaves the document missing.
+export async function deleteBySource(source: string, keepIds: string[] = []): Promise<void> {
   for (const provider of PROVIDERS) {
     const name = collectionName(provider);
     if (!(await getClient().collectionExists(name)).exists) continue;
-    await getClient().delete(name, { wait: true, filter: { must: [{ key: "source", match: { value: source } }] } });
+    await getClient().delete(name, {
+      wait: true,
+      filter: {
+        must: [{ key: "source", match: { value: source } }],
+        ...(keepIds.length > 0 && { must_not: [{ has_id: keepIds }] }),
+      },
+    });
   }
 }
 
