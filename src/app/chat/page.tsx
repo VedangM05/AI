@@ -1,15 +1,20 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   BotIcon,
   BookOpenIcon,
   ChevronDownIcon,
+  ActivityIcon,
   FileTextIcon,
+  HistoryIcon,
+  RotateCcwIcon,
   ImageIcon,
+  PlusIcon,
   SendIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  Trash2Icon,
   TriangleAlertIcon,
   UploadIcon,
   UserIcon,
@@ -73,12 +78,72 @@ type Verification = {
   regenerationCount: number;
 };
 
+type Trace = {
+  runId: string;
+  status: "running" | "ok" | "error";
+  events: { node: string; ms: number; detail: Record<string, unknown> }[];
+};
+
 type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   sources?: SourceCitation[];
   verification?: Verification;
+  trace?: Trace;
 };
+
+type ThreadSummary = { id: string; title: string; updatedAt: number };
+
+function ThreadList({
+  threads,
+  activeId,
+  onSelect,
+}: {
+  threads: ThreadSummary[];
+  activeId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  if (threads.length === 0) return <p className="px-2 text-sm text-muted-foreground">No conversations yet.</p>;
+  return (
+    <div className="flex flex-col gap-1">
+      {threads.map((t) => (
+        <Button
+          key={t.id}
+          variant={t.id === activeId ? "secondary" : "ghost"}
+          className="h-auto flex-col items-start gap-0.5 py-2 text-left"
+          onClick={() => onSelect(t.id)}
+        >
+          <span className="line-clamp-2 w-full whitespace-normal text-sm">{t.title}</span>
+          <span className="text-xs font-normal text-muted-foreground">{new Date(t.updatedAt).toLocaleString()}</span>
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+// Session-recorder view: the per-node steps (and timings) behind one answer.
+function RunTrace({ trace }: { trace: Trace }) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger render={<Button variant="ghost" size="xs" className="text-muted-foreground" />}>
+        <ActivityIcon data-icon="inline-start" />
+        Run trace ({trace.events.length} steps)
+        <ChevronDownIcon data-icon="inline-end" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="mt-1.5 flex flex-col gap-1 font-mono text-xs text-muted-foreground">
+          {trace.events.map((e, i) => (
+            <div key={i} className="flex gap-2">
+              <span className="w-16 shrink-0 font-medium text-foreground">{e.node}</span>
+              <span className="w-14 shrink-0 text-right">{e.ms}ms</span>
+              <span className="truncate">{JSON.stringify(e.detail)}</span>
+            </div>
+          ))}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 function GroundednessBadge({ verification }: { verification: Verification }) {
   if (verification.claims.length === 0) return null;
@@ -107,33 +172,98 @@ function GroundednessBadge({ verification }: { verification: Verification }) {
   );
 }
 
+const THREAD_STORAGE_KEY = "council-thread-id";
+const GREETING: ChatMessage = {
+  role: "assistant",
+  content:
+    "Hi! Ask me a question and I'll answer using evidence retrieved from the ingested corpus, with sources cited below each answer. Use \"Add to knowledge base\" to ingest a PDF or image first.",
+};
+
 export default function ChatPage() {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      role: "assistant",
-      content:
-        "Hi! Ask me a question and I'll answer using evidence retrieved from the ingested corpus, with sources cited below each answer. Use \"Add to knowledge base\" to ingest a PDF or image first.",
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([GREETING]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [failedRunId, setFailedRunId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [documents, setDocuments] = useState<{ source: string; chunks: number }[]>([]);
 
-  const sendMessage = async () => {
-    if (!input.trim() || loading) return;
-    const userMsg: ChatMessage = { role: "user", content: input.trim() };
-    const newMessages: ChatMessage[] = [...messages, userMsg];
-    setMessages(newMessages);
-    setInput("");
+  const loadDocuments = async () => {
+    try {
+      const res = await fetch("/api/documents");
+      if (res.ok) setDocuments((await res.json()).documents);
+    } catch {
+      // the list is a convenience; ignore failures
+    }
+  };
+
+  const deleteDocument = async (source: string) => {
+    await fetch(`/api/documents?source=${encodeURIComponent(source)}`, { method: "DELETE" });
+    void loadDocuments();
+  };
+
+  // The server owns the actual history; localStorage is only "which thread was I in".
+  const openThread = async (id: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`/api/chat?threadId=${encodeURIComponent(id)}`);
+      if (!res.ok) return false;
+      const data = (await res.json()) as { messages: ChatMessage[] };
+      if (data.messages.length === 0) return false;
+      setMessages(data.messages);
+      setThreadId(id);
+      setError(null);
+      setFailedRunId(null);
+      localStorage.setItem(THREAD_STORAGE_KEY, id);
+      return true;
+    } catch {
+      // Restoring history is a nicety -- fall back to the greeting silently.
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    void loadThreads();
+    const saved = localStorage.getItem(THREAD_STORAGE_KEY);
+    if (!saved) return;
+    void openThread(saved).then((ok) => ok || localStorage.removeItem(THREAD_STORAGE_KEY));
+  }, []);
+
+  const loadThreads = async () => {
+    try {
+      const res = await fetch("/api/chat");
+      if (res.ok) setThreads(((await res.json()) as { threads: ThreadSummary[] }).threads);
+    } catch {
+      // list stays as-is
+    }
+  };
+
+  const startNewChat = () => {
+    localStorage.removeItem(THREAD_STORAGE_KEY);
+    setThreadId(null);
+    setMessages([GREETING]);
+    setError(null);
+    setFailedRunId(null);
+  };
+
+  // resumeRunId: re-run a failed answer from its last checkpoint instead of sending a new message.
+  const sendMessage = async (resumeRunId?: string) => {
+    if (loading || (!resumeRunId && !input.trim())) return;
+    const messageText = input.trim();
+    if (!resumeRunId) {
+      setMessages((prev) => [...prev, { role: "user", content: messageText }]);
+      setInput("");
+    }
     setLoading(true);
     setError(null);
+    setFailedRunId(null);
 
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
@@ -143,14 +273,12 @@ export default function ChatPage() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: newMessages.map((m) => ({ role: m.role, content: m.content })),
-          threadId,
-        }),
+        body: JSON.stringify(resumeRunId ? { resumeRunId } : { message: messageText, threadId }),
       });
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: res.statusText }));
+        setFailedRunId(data.runId ?? null);
         throw new Error(data.error || "Request failed");
       }
 
@@ -159,8 +287,10 @@ export default function ChatPage() {
         threadId: string;
         sources: SourceCitation[];
         verification?: Verification;
+        trace?: Trace;
       };
       setThreadId(data.threadId);
+      localStorage.setItem(THREAD_STORAGE_KEY, data.threadId);
       setMessages((prev) => [
         ...prev,
         {
@@ -168,12 +298,14 @@ export default function ChatPage() {
           content: String(data.reply),
           sources: data.sources,
           verification: data.verification,
+          trace: data.trace,
         },
       ]);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
       setLoading(false);
+      void loadThreads();
     }
   };
 
@@ -197,13 +329,20 @@ export default function ChatPage() {
     try {
       const formData = new FormData();
       formData.append("file", uploadFile);
-      const res = await fetch("/api/ingest", { method: "POST", body: formData });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Ingestion failed");
-      setUploadResult({
-        ok: true,
-        message: `Ingested ${data.chunksUpserted} chunk(s) from ${data.source}.`,
-      });
+      // Async mode: the server returns a job id right away; poll until it finishes.
+      const res = await fetch("/api/ingest?async=1", { method: "POST", body: formData });
+      const started = await res.json();
+      if (!res.ok) throw new Error(started.error || "Ingestion failed");
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const job = await (await fetch(`/api/ingest?jobId=${started.jobId}`)).json();
+        if (job.status === "error") throw new Error(job.error || "Ingestion failed");
+        if (job.status === "done") {
+          setUploadResult({ ok: true, message: `Ingested ${job.chunks} chunk(s) from ${job.filename}.` });
+          break;
+        }
+      }
+      void loadDocuments();
       setUploadFile(null);
     } catch (e) {
       setUploadResult({ ok: false, message: e instanceof Error ? e.message : "Ingestion failed" });
@@ -213,7 +352,19 @@ export default function ChatPage() {
   };
 
   return (
-    <div className="flex h-screen w-full flex-col bg-background">
+    <div className="flex h-screen w-full bg-background">
+      {/* Thread sidebar (md+); below md the History button opens the same list in a sheet */}
+      <aside className="hidden w-64 shrink-0 flex-col gap-3 border-r p-3 md:flex">
+        <Button variant="outline" size="sm" onClick={startNewChat}>
+          <PlusIcon data-icon="inline-start" />
+          New chat
+        </Button>
+        <div className="-mx-1 flex-1 overflow-y-auto px-1">
+          <ThreadList threads={threads} activeId={threadId} onSelect={(id) => void openThread(id)} />
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* Header */}
       <header className="border-b bg-background/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-4 sm:px-6">
@@ -227,7 +378,45 @@ export default function ChatPage() {
             </div>
           </div>
 
-          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
+          <div className="flex items-center gap-2">
+            <Sheet
+              open={historyOpen}
+              onOpenChange={(open) => {
+                setHistoryOpen(open);
+                if (open) void loadThreads();
+              }}
+            >
+              <SheetTrigger render={<Button variant="ghost" size="sm" className="md:hidden" />}>
+                <HistoryIcon data-icon="inline-start" />
+                History
+              </SheetTrigger>
+              <SheetContent side="left">
+                <SheetHeader>
+                  <SheetTitle>History</SheetTitle>
+                  <SheetDescription>Past conversations from this browser session.</SheetDescription>
+                </SheetHeader>
+                <div className="overflow-y-auto px-4 pb-4">
+                  <ThreadList
+                    threads={threads}
+                    activeId={threadId}
+                    onSelect={async (id) => (await openThread(id)) && setHistoryOpen(false)}
+                  />
+                </div>
+              </SheetContent>
+            </Sheet>
+
+            <Button variant="ghost" size="sm" className="md:hidden" onClick={startNewChat}>
+              <PlusIcon data-icon="inline-start" />
+              New chat
+            </Button>
+
+          <Sheet
+            open={sheetOpen}
+            onOpenChange={(open) => {
+              setSheetOpen(open);
+              if (open) void loadDocuments();
+            }}
+          >
             <SheetTrigger render={<Button variant="outline" size="sm" />}>
               <UploadIcon data-icon="inline-start" />
               Add to knowledge base
@@ -267,6 +456,26 @@ export default function ChatPage() {
                     <AlertDescription>{uploadResult.message}</AlertDescription>
                   </Alert>
                 )}
+                <div className="mt-2 flex max-h-64 flex-col gap-1 overflow-y-auto">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    In the knowledge base ({documents.length})
+                  </p>
+                  {documents.map((d) => (
+                    <div key={d.source} className="flex items-center justify-between gap-2 text-sm">
+                      <span className="min-w-0 truncate">
+                        {d.source} <span className="text-muted-foreground">· {d.chunks} chunk(s)</span>
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Delete ${d.source}`}
+                        onClick={() => void deleteDocument(d.source)}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
               </div>
               <SheetFooter>
                 <Button onClick={handleIngest} disabled={!uploadFile || uploading}>
@@ -276,6 +485,7 @@ export default function ChatPage() {
               </SheetFooter>
             </SheetContent>
           </Sheet>
+          </div>
         </div>
       </header>
 
@@ -349,6 +559,8 @@ export default function ChatPage() {
                             </CollapsibleContent>
                           </Collapsible>
                         )}
+
+                        {m.trace && <RunTrace trace={m.trace} />}
                       </MessageContent>
                     </Message>
                   </MessageScrollerItem>
@@ -376,7 +588,15 @@ export default function ChatPage() {
                   <MessageScrollerItem>
                     <Alert variant="destructive" className="mx-auto max-w-md">
                       <TriangleAlertIcon />
-                      <AlertDescription>{error}</AlertDescription>
+                      <AlertDescription>
+                        {error}
+                        {failedRunId && (
+                          <Button variant="outline" size="xs" className="mt-2" onClick={() => sendMessage(failedRunId)}>
+                            <RotateCcwIcon data-icon="inline-start" />
+                            Resume from checkpoint
+                          </Button>
+                        )}
+                      </AlertDescription>
                     </Alert>
                   </MessageScrollerItem>
                 )}
@@ -400,11 +620,12 @@ export default function ChatPage() {
             className="flex-1 resize-none"
             style={{ minHeight: "40px", maxHeight: "200px" }}
           />
-          <Button onClick={sendMessage} disabled={loading || !input.trim()} size="icon">
+          <Button onClick={() => sendMessage()} disabled={loading || !input.trim()} size="icon">
             {loading ? <Spinner /> : <SendIcon />}
           </Button>
         </div>
       </footer>
+      </div>
     </div>
   );
 }
