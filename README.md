@@ -37,6 +37,14 @@ with sources cited and a claim-level groundedness check under every answer.
   recorded node by node (timings + details, shown as a "Run trace" under each answer)
   and checkpointed to `.data/checkpoints.db`, so a run that fails mid-flight shows a
   "Resume from checkpoint" button instead of starting over.
+- **General-knowledge routing and strict mode**: done. After retrieval a router decides
+  whether the question is about your documents (strict, claim-verified path) or general
+  knowledge (answered by the model, labeled unverified, no sources). A "Strict" toggle
+  turns the general path off. Details under "Operations".
+- **Production hardening**: done for a single-server deployment (rate limits, size caps,
+  shared Basic-auth login, health/metrics, retention, CI). Not done: per-user accounts,
+  rate limits shared across processes, alerting, reranking, and a measured full-size eval
+  (see "Evaluation" for what has and hasn't been run).
 
 ## Setup
 
@@ -141,6 +149,10 @@ npx tsx --env-file=.env.local scripts/eval-router.ts      # kb vs. general routi
 - **Strict mode**: the "Strict" button in the header (remembered in the browser) makes the
   assistant answer only from your documents; the router is skipped and general questions get
   "I don't know". Set `STRICT_ONLY=1` to force it for everyone.
+- **Generator model**: Groq `openai/gpt-oss-120b` by default; set `GROQ_MODEL` (for
+  example `openai/gpt-oss-20b`) to use another. The free Groq tier caps each model at
+  200,000 tokens/day and 8,000 tokens/minute, so heavy use hits HTTP 429 (see
+  Troubleshooting).
 - **Judge model**: claims are judged by Gemini (`JUDGE_MODEL`, default
   `gemini-3.5-flash-lite`), not the Groq generator, so the two don't share blind spots.
   The free Gemini tier allows 15 requests/minute, so judge calls are spaced
@@ -163,12 +175,15 @@ Corpus (PDFs, images)  ──┐
                           ├─▶ ingest.ts ─▶ embeddings.ts ─▶ vectorstore.ts (Qdrant)
 User upload ──────────────┘
 
-User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts (grounded
-                  prompt + cited answer) ─▶ verify.ts (decompose into claims,
-                  judge each against the evidence) ─┬─▶ unsupported claims left,
-                  retries remain? loop back to generate.ts with that feedback
-                                                     └─▶ otherwise: /api/chat
-                  response (reply + sources + per-claim verdicts)
+User question ─▶ rewrite.ts (standalone query) ─▶ retrieve.ts (embed query, top-k
+                  search) ─▶ route.ts ─┬─▶ general: generate.ts (model answer,
+                  labeled unverified) ─▶ /api/chat response
+                                       └─▶ documents: generate.ts (grounded prompt
+                  + cited answer) ─▶ verify.ts (decompose into claims, judge each
+                  against the evidence) ─┬─▶ unsupported claims left, retries
+                  remain? loop back to generate.ts with that feedback
+                                         └─▶ otherwise: /api/chat response
+                  (reply + sources + per-claim verdicts)
 ```
 
 - `src/lib/rag/ingest.ts` — PDF text extraction (`pdf-parse`) and image captioning
@@ -180,18 +195,22 @@ User question ─▶ retrieve.ts (embed query, top-k search) ─▶ generate.ts 
 - `src/lib/rag/retrieve.ts` / `src/lib/rag/generate.ts` — query embedding + retrieval,
   and grounded-prompt generation via the shared multi-provider `createLLM()` factory
   (`src/lib/llm.ts`, supports Groq/OpenAI/Gemini/Ollama).
+- `src/lib/rag/rewrite.ts` — rewrites follow-ups into standalone search queries.
+- `src/lib/rag/route.ts` — documents vs. general-knowledge routing.
 - `src/lib/rag/verify.ts` — claim decomposition + LLM-as-judge entailment check
-  against the retrieved evidence.
-- `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → generate → verify,
-  with a conditional edge back to generate for bounded regeneration; this is what
-  `/api/chat` invokes.
+  against the retrieved evidence (Gemini judge, Groq fallback).
+- `src/lib/rag-graph.ts` — LangGraph `StateGraph` wiring retrieve → route → generate →
+  verify, with a conditional edge back to generate for bounded regeneration (or
+  route → answer-general for general questions); this is what `/api/chat` invokes.
+- `src/lib/guard.ts`, `src/proxy.ts` — rate limits, size caps, Basic auth.
 - `src/lib/db.ts` — SQLite (`node:sqlite`) store for sessions, threads, messages and
   per-run event traces.
 - `src/app/chat/page.tsx` — shadcn/ui chat interface (thread sidebar, message list,
   citation collapsibles, groundedness badge + tooltip, run trace, upload sheet).
 - `scripts/evaluate.ts` — labeled-Q&A eval harness (see "Evaluation" below).
-- `scripts/e2e-test.ts`, `scripts/pipeline-test.ts`, `scripts/check-chunker.ts` —
-  end-to-end, stress, and chunker self-checks.
+- `scripts/e2e-test.ts`, `scripts/pipeline-test.ts`, `scripts/guards-test.ts`,
+  `scripts/check-chunker.ts`, `scripts/check-guards.ts` — end-to-end, stress, guard and
+  offline self-checks. `scripts/eval-*.ts` — the evals.
 
 ## Embedding fallback
 
@@ -243,6 +262,27 @@ npx tsx --env-file=.env.local scripts/evaluate.ts
 npx tsx --env-file=.env.local scripts/eval-verifier.ts
 ```
 
+### Eval status (what has actually been measured)
+
+The full ~167-question run is **not finished**. Free-tier quotas ran out first: Groq allows
+200,000 tokens/day per model, and a full run needs more than that on `openai/gpt-oss-120b`;
+Gemini's free tier allows 500 requests/day. So far:
+
+- Documents path: 99 of 99 recorded questions answered correctly. 62 are on the 120b model
+  (`.data/eval/seed1.json`) and 37 on `openai/gpt-oss-20b` (`seed1-20b.json`, run with
+  `GROQ_MODEL=openai/gpt-oss-20b` and `--tag 20b`). This is a partial sample, not the full set.
+- Router: 12 of 12 answered cases routed correctly; 2 more were rate-limited and are unrun.
+- Verifier (earlier run, before the Gemini judge was in place): all but one hand-written
+  wrong answer caught with no false alarms on the hand-written correct ones; 30 of 30
+  model-generated wrong answers caught, but 5 of 30 correct answers were flagged and the
+  cause is not yet explained. The script now prints the flagged claim to tell judge
+  strictness from a detail the generator slipped in. It has not been re-run with the
+  Gemini judge.
+
+To finish: run the commands above on a key with a higher quota (a paid Groq tier removes
+the daily cap) or after the daily limits reset. `evaluate.ts` resumes from the cached results.
+Until then, treat these numbers as a smoke test rather than a benchmark.
+
 ## Troubleshooting
 
 **Error: API key error**
@@ -252,7 +292,13 @@ npx tsx --env-file=.env.local scripts/eval-verifier.ts
 - Qdrant isn't reachable — confirm it's running (`curl http://localhost:6333/healthz`)
   and `QDRANT_URL` is correct.
 
+**"The model provider's rate limit was reached" (HTTP 429)**
+- A free-tier quota is used up (Groq: tokens/day per model; Gemini: requests/day).
+  The `Retry-After` header and error details say how long. Wait, switch `GROQ_MODEL`,
+  or move to a paid tier. Per-minute limits are retried automatically.
+
 **Answers always say "I don't know"**
+- If Strict mode is on, general questions get this by design. Turn it off in the header.
 - The corpus is probably empty, or the question isn't covered by what's ingested.
   Check with a manual top-k query, or ingest more documents.
 
