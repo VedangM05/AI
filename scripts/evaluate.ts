@@ -20,11 +20,14 @@ import { buildCorpus, realCases, TestCase } from "./eval-corpus";
 
 const BASE_URL = process.env.EVAL_BASE_URL || "http://localhost:3000";
 const RETRIEVAL_K = 5; // matches retrieve.ts's default top-k
-const arg = (name: string) => process.argv[process.argv.indexOf(name) + 1];
+const arg = (name: string) => {
+  const i = process.argv.indexOf(name);
+  return i === -1 ? undefined : process.argv[i + 1];
+};
 const SEED = Number(arg("--seed")) || 1;
 const MAX = Number(arg("--max")) || Infinity;
 // --tag keeps results from different models apart, e.g. --tag 20b when the server runs GROQ_MODEL=openai/gpt-oss-20b.
-const TAG = arg("--tag") && !arg("--tag").startsWith("--") ? `-${arg("--tag")}` : "";
+const TAG = arg("--tag") && !arg("--tag")!.startsWith("--") ? `-${arg("--tag")}` : "";
 const RESULTS_FILE = join(process.cwd(), ".data", "eval", `seed${SEED}${TAG}.json`);
 
 interface ClaimVerdict {
