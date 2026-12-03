@@ -44,3 +44,6 @@ next-env.d.ts
 # local RAG corpus (keep the folder, ignore dropped-in files)
 /corpus/*
 !/corpus/.gitkeep
+
+# local sqlite db (chat history / sessions)
+/.data/
