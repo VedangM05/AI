@@ -20,7 +20,7 @@ with sources cited and a claim-level groundedness check under every answer.
   answer with that feedback (capped at 2 retries). If fewer than half the claims are
   supported after the retries, it refuses ("I couldn't produce an answer I could
   verify...") instead of shipping a guess; otherwise it ships the best attempt with
-  the unsupported claims flagged. Follow-up questions are rewritten into standalone
+  the unsupported claims flagged. A bare "I don't know" is second-guessed once: if the judge finds the evidence does answer the question, the answer is regenerated. Follow-up questions are rewritten into standalone
   search queries (`rag/rewrite.ts`) before retrieval. There is no retrieval score
   cutoff: measured Gemini cosine scores for gibberish (~0.6) overlapped in-domain
   ones (0.5-0.68), so a threshold can't separate them; the verifier does that job. The chat
@@ -145,7 +145,7 @@ npx tsx --env-file=.env.local scripts/eval-router.ts      # kb vs. general routi
   knowledge · not from your documents, not verified" with no sources. A question naming
   something from the retrieved passages (two adjacent capitalized words, or an identifier
   like `Ferrite-A`) goes to the strict path deterministically; otherwise an LLM decides, and
-  any router failure falls back to the strict path. General answers are not fact-checked.
+  an explicit pointer at your own materials ("this document", "my resume") also goes to the strict path; any router failure falls back to the strict path. General answers are not fact-checked.
 - **Strict mode**: the "Strict" button in the header (remembered in the browser) makes the
   assistant answer only from your documents; the router is skipped and general questions get
   "I don't know". Set `STRICT_ONLY=1` to force it for everyone.
@@ -264,28 +264,38 @@ npx tsx --env-file=.env.local scripts/eval-verifier.ts
 
 ### Eval status (what has actually been measured)
 
-The full ~167-question run is **not finished**. Free-tier quotas ran out first: Groq allows
-200,000 tokens/day per model, and a full run needs more than that on `openai/gpt-oss-120b`;
-Gemini's free tier allows 500 requests/day. So far:
+All numbers are on a seeded fictional corpus (37 generated documents, one real document),
+not on real-world documents. Generator `openai/gpt-oss-120b`, judge Gemini
+`gemini-3.5-flash-lite`. Results are cached in `.data/eval/seed1.json`; the first 62 questions
+were answered before the false-refusal check below was added, the remaining 106 after.
 
-- Documents path: 97 of 99 recorded questions answered correctly. 62 of 62 are on the 120b
-  model (`.data/eval/seed1.json`; lookup, paraphrase, arithmetic, negation, follow-up and
-  near-topic unanswerable) and 35 of 37 on `openai/gpt-oss-20b` (`seed1-20b.json`, run with
-  `GROQ_MODEL=openai/gpt-oss-20b` and `--tag 20b`, one to four questions in each of the 12
-  categories). The two misses are general-knowledge questions that were routed to the strict
-  path and answered "I don't know"; the cause (router failure fallback vs. misclassification)
-  was not isolated. This is a partial sample, not the full set.
-- Router: 12 of 12 answered cases routed correctly on 120b; 2 more were rate-limited and are
-  unrun. (The 20b run above routed 1 of 3 general questions correctly.)
-- Verifier (Gemini `gemini-3.5-flash-lite` judge, strict, no fallback): 9 of 10 hand-written
-  wrong answers caught with 0 of 6 false alarms on correct ones; 30 of 30 model-generated
-  wrong answers caught, but 5 of 30 correct answers were flagged and the cause is not yet
-  explained. The script now prints the flagged claim to tell judge strictness from a detail
-  the generator slipped in; that re-run is pending on quota.
+- **Documents path, full set (168 questions, 12 categories)**: 165 of 168 correct (98.2%).
+  0 hallucinated answers, 45 of 45 unanswerable questions correctly refused, 168 of 168 routed
+  correctly, 100% of claims grounded (154/154). Retrieval hit rate@5 is 97.3% (109/112).
+  The 3 misses (two multi-hop, one real-document question) are all retrieval misses: the
+  evidence was not in the top 5, so the model said "I don't know" rather than guessing.
+  Multi-hop is the weak category (5 of 7).
+- **Router**: 14 of 14. One case ("Summarize this document") was misrouted to general
+  knowledge at first; a deterministic rule for explicit references to your own materials
+  ("this document", "my resume") fixed it. That case was fixed after it failed, so treat 14/14
+  as a development result, not a held-out one.
+- **Verifier** (strict judge, no fallback), one complete run: 9 of 10 hand-written wrong
+  answers caught (missed a negation flip) and 0 of 6 false alarms; 29 of 30 model-generated
+  wrong answers caught (missed one name change) and 2 of 30 correct answers flagged. Both
+  false alarms were claims that fused two separate filler sentences of the passage ("the
+  library ... covered by local newspapers"), so the cause is claim decomposition, not the
+  judge. An attempted prompt fix was not validated (the Gemini daily quota ran out partway
+  through the re-run and the partial result looked no better), so it was reverted. Single run,
+  temperature 0, but the injected errors are synthetic and mostly numeric.
+- **False refusals**: a bare "I don't know." makes no claims, so claim checking used to pass
+  it. After the first attempt, a refusal now gets one answerability check by the judge; if the
+  evidence does answer the question, the answer is regenerated once and verified as usual
+  (`falseRefusal` in the run trace). `scripts/check-refusal.ts` tests this against the live
+  judge. Its effect on the false-refusal rate has not been measured separately: the 3
+  misses in the full run were retrieval misses, which this check cannot fix.
 
-To finish: run the commands above on a key with a higher quota (a paid Groq tier removes
-the daily cap) or after the daily limits reset. `evaluate.ts` resumes from the cached results.
-Until then, treat these numbers as a smoke test rather than a benchmark.
+Not covered: real-world documents, human-labelled questions, a stronger or paid judge,
+and repeated runs to measure run-to-run variance.
 
 ## Troubleshooting
 
