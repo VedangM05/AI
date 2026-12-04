@@ -29,6 +29,12 @@ export function namesPassageEntity(query: string, passageTexts: string[]): boole
   return false;
 }
 
+// Deterministic check: an explicit pointer at the user's own materials ("this document",
+// "my resume", "the uploaded file") means kb. Narrow on purpose: "a file" or "the file command" don't match.
+export function refersToUserMaterials(query: string): boolean {
+  return /\b(this|these|my|the (?:uploaded|attached))\s+(?:\w+\s+)?(documents?|docs?|files?|pdfs?|resume|cv|knowledge base)\b/i.test(query);
+}
+
 // Decide whether a question is about the user's documents ("kb": answer only from
 // evidence, claim-verified) or is general knowledge / conversation ("general": answer
 // from the model, clearly labeled unverified). The retrieved passages are the signal:
@@ -56,7 +62,7 @@ export async function classifyQuestion(
   providerConfig: ProviderConfig = DEFAULT_PROVIDER
 ): Promise<Mode> {
   if (sources.length === 0) return "general";
-  if (namesPassageEntity(query, sources.map((c) => c.payload.text))) return "kb";
+  if (refersToUserMaterials(query) || namesPassageEntity(query, sources.map((c) => c.payload.text))) return "kb";
   const passages = sources
     .slice(0, 4)
     .map((c) => `(${c.payload.source}) ${c.payload.text.slice(0, 1200)}`)

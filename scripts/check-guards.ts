@@ -26,7 +26,9 @@ assert.equal(retryAfterSeconds("try again in 1h2m3s"), 3723);
 assert.equal(retryAfterSeconds("no hint here"), undefined);
 
 // router: a named entity from the passages forces the strict path; common words do not
-import { namesPassageEntity } from "../src/lib/rag/route";
+import { namesPassageEntity, refersToUserMaterials } from "../src/lib/rag/route";
+for (const q of ["Summarize this document", "What is in my resume?", "Summarize the uploaded file", "What does this PDF say?"]) assert.equal(refersToUserMaterials(q), true, q);
+for (const q of ["How do I open a file in Python?", "What is the capital of France?", "Tell me a joke"]) assert.equal(refersToUserMaterials(q), false, q);
 const passages = ["Haldyne Robotics was founded in 1996. Its chief executive is Anton Rynson.", "Skills: Python, FastAPI. The Council of AI project uses PostgreSQL.", "The alloy Ferrite-A softens at 700 degrees."];
 assert.equal(namesPassageEntity("Who is the CFO of Haldyne Robotics?", passages), true);
 assert.equal(namesPassageEntity("Which database does the Council of AI project use?", passages), true);
