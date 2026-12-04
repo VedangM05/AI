@@ -32,7 +32,7 @@ function eventDetail(node: string, patch: Partial<RagState>): Record<string, unk
   if (node === "generate") return { attempt: patch.generationCount, chars: patch.draftAnswer?.length ?? 0 };
   if (node === "verify") {
     const v = patch.verification;
-    return { groundedness: v?.groundednessScore, unsupportedClaims: v?.claims.filter((c) => c.status !== "supported").length };
+    return { groundedness: v?.groundednessScore, unsupportedClaims: v?.claims.filter((c) => c.status !== "supported").length, falseRefusal: v?.falseRefusal ?? false };
   }
   return {};
 }

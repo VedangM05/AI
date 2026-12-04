@@ -42,6 +42,7 @@ export interface VerificationResult {
   claims: ClaimVerdict[];
   groundednessScore: number; // supported / total; 1 when there are no claims to check
   hasUnsupported: boolean;
+  falseRefusal?: boolean; // the answer said "I don't know" but the evidence does answer the question
 }
 
 const STATUSES: ClaimStatus[] = ["supported", "unsupported", "partially_supported"];
@@ -123,6 +124,24 @@ ${claims.map((c, i) => `${i + 1}. ${c}`).join("\n")}`
   }
 }
 
+// A refusal makes no claims, so claim checking passes it vacuously. Ask the judge whether the
+// evidence really lacks the answer; on any doubt or parse failure, trust the refusal.
+async function evidenceAnswers(question: string, chunks: ScoredChunk[], providerConfig: ProviderConfig): Promise<boolean> {
+  if (chunks.length === 0) return false;
+  const evidence = chunks.map((c, i) => `[${i + 1}] (source: ${c.payload.source})\n${c.payload.text}`).join("\n\n");
+  const system = new SystemMessage(
+    `Does the evidence below contain the information needed to answer the question? Answer true only if the answer is stated in the evidence; related but non-answering text is false. Respond with ONLY JSON: {"answerable": true} or {"answerable": false}.\n\nEvidence:\n${evidence}`
+  );
+  await paced(providerConfig);
+  const response = await createLLM(providerConfig).invoke([system, new HumanMessage(`Question: ${question}`)]);
+  try {
+    const raw = textOf(response.content);
+    return JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] ?? "").answerable === true;
+  } catch {
+    return false;
+  }
+}
+
 // After the Gemini judge fails (e.g. its free daily quota is spent) skip it for a while
 // instead of paying a pacing delay plus a failed request on every verification.
 let geminiDownUntil = 0;
@@ -134,31 +153,35 @@ function cooldownMs(err: unknown): number {
 export async function verifyAnswer(
   answer: string,
   chunks: ScoredChunk[],
-  providerConfig: ProviderConfig = JUDGE_PROVIDER
+  providerConfig: ProviderConfig = JUDGE_PROVIDER,
+  question?: string // when given, a claim-free answer (a refusal) is checked against the evidence
 ): Promise<VerificationResult> {
   if (providerConfig.type === "groq" || Date.now() < geminiDownUntil) {
-    return runVerification(answer, chunks, GROQ_JUDGE);
+    return runVerification(answer, chunks, GROQ_JUDGE, question);
   }
   try {
-    return await runVerification(answer, chunks, providerConfig);
+    return await runVerification(answer, chunks, providerConfig, question);
   } catch (err) {
     geminiDownUntil = Date.now() + cooldownMs(err);
     console.warn(`Judge model failed, using Groq for ${Math.round((geminiDownUntil - Date.now()) / 1000)}s:`, err instanceof Error ? err.message.slice(0, 160) : err);
-    return runVerification(answer, chunks, GROQ_JUDGE);
+    return runVerification(answer, chunks, GROQ_JUDGE, question);
   }
 }
 
 export async function runVerification(
   answer: string,
   chunks: ScoredChunk[],
-  providerConfig: ProviderConfig
+  providerConfig: ProviderConfig,
+  question?: string
 ): Promise<VerificationResult> {
   const claims = await decomposeClaims(answer, providerConfig);
   const verdicts = await judgeClaims(claims, chunks, providerConfig);
+  const falseRefusal = claims.length === 0 && !!question && (await evidenceAnswers(question, chunks, providerConfig));
   const supportedCount = verdicts.filter((v) => v.status === "supported").length;
   return {
     claims: verdicts,
     groundednessScore: verdicts.length === 0 ? 1 : supportedCount / verdicts.length,
     hasUnsupported: verdicts.some((v) => v.status !== "supported"),
+    ...(falseRefusal && { falseRefusal }),
   };
 }

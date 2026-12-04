@@ -71,18 +71,20 @@ export function createRagGraph(providerConfig?: ProviderConfig, checkpointer?: B
     const unsupported = (state.verification?.claims ?? [])
       .filter((c) => c.status !== "supported")
       .map((c) => c.claim);
-    const answer = await generateAnswer(state.messages, state.sources, providerConfig, unsupported);
+    const answer = await generateAnswer(state.messages, state.sources, providerConfig, unsupported, !!state.verification?.falseRefusal);
     return { draftAnswer: answer, generationCount: state.generationCount + 1 };
   }
 
   async function verifyNode(state: RagState): Promise<Partial<RagState>> {
-    const verification = await verifyAnswer(state.draftAnswer, state.sources) // independent judge, not the generator's model;
+    // Independent judge, not the generator's model. The question is passed on the first
+    // attempt only, so a refusal is second-guessed once (see falseRefusal) and never loops.
+    const verification = await verifyAnswer(state.draftAnswer, state.sources, undefined, state.generationCount === 1 ? state.query : undefined);
     return { verification };
   }
 
   function routeAfterVerify(state: RagState): "generate" | "finalize" {
     const canRetry = state.generationCount <= MAX_REGENERATIONS;
-    return state.verification?.hasUnsupported && canRetry ? "generate" : "finalize";
+    return (state.verification?.hasUnsupported || state.verification?.falseRefusal) && canRetry ? "generate" : "finalize";
   }
 
   async function finalizeNode(state: RagState): Promise<Partial<RagState>> {

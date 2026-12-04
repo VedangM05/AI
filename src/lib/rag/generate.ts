@@ -27,7 +27,8 @@ export async function generateAnswer(
   messages: BaseMessage[],
   chunks: ScoredChunk[],
   providerConfig: ProviderConfig = DEFAULT_PROVIDER,
-  unsupportedClaims: string[] = []
+  unsupportedClaims: string[] = [],
+  refusedDespiteEvidence = false
 ): Promise<string> {
   const llm = createLLM(providerConfig);
   let systemPrompt = buildGroundedSystemPrompt(chunks);
@@ -36,6 +37,10 @@ export async function generateAnswer(
       `\n\nYour previous answer included claims not supported by the evidence above:\n` +
       unsupportedClaims.map((c) => `- ${c}`).join("\n") +
       `\n\nRegenerate your answer using ONLY claims directly supported by the evidence. If you can't answer without those claims, say you don't know instead.`;
+  }
+  if (refusedDespiteEvidence) {
+    systemPrompt +=
+      "\n\nYour previous answer said you don't know, but a check found the evidence above does answer the question. Re-read it and answer using only what it states, citing sources.";
   }
   const systemMessage = new SystemMessage(systemPrompt);
   const response = await llm.invoke([systemMessage, ...messages]);
