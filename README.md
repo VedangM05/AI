@@ -268,16 +268,20 @@ The full ~167-question run is **not finished**. Free-tier quotas ran out first: 
 200,000 tokens/day per model, and a full run needs more than that on `openai/gpt-oss-120b`;
 Gemini's free tier allows 500 requests/day. So far:
 
-- Documents path: 99 of 99 recorded questions answered correctly. 62 are on the 120b model
-  (`.data/eval/seed1.json`) and 37 on `openai/gpt-oss-20b` (`seed1-20b.json`, run with
-  `GROQ_MODEL=openai/gpt-oss-20b` and `--tag 20b`). This is a partial sample, not the full set.
-- Router: 12 of 12 answered cases routed correctly; 2 more were rate-limited and are unrun.
-- Verifier (earlier run, before the Gemini judge was in place): all but one hand-written
-  wrong answer caught with no false alarms on the hand-written correct ones; 30 of 30
-  model-generated wrong answers caught, but 5 of 30 correct answers were flagged and the
-  cause is not yet explained. The script now prints the flagged claim to tell judge
-  strictness from a detail the generator slipped in. It has not been re-run with the
-  Gemini judge.
+- Documents path: 97 of 99 recorded questions answered correctly. 62 of 62 are on the 120b
+  model (`.data/eval/seed1.json`; lookup, paraphrase, arithmetic, negation, follow-up and
+  near-topic unanswerable) and 35 of 37 on `openai/gpt-oss-20b` (`seed1-20b.json`, run with
+  `GROQ_MODEL=openai/gpt-oss-20b` and `--tag 20b`, one to four questions in each of the 12
+  categories). The two misses are general-knowledge questions that were routed to the strict
+  path and answered "I don't know"; the cause (router failure fallback vs. misclassification)
+  was not isolated. This is a partial sample, not the full set.
+- Router: 12 of 12 answered cases routed correctly on 120b; 2 more were rate-limited and are
+  unrun. (The 20b run above routed 1 of 3 general questions correctly.)
+- Verifier (Gemini `gemini-3.5-flash-lite` judge, strict, no fallback): 9 of 10 hand-written
+  wrong answers caught with 0 of 6 false alarms on correct ones; 30 of 30 model-generated
+  wrong answers caught, but 5 of 30 correct answers were flagged and the cause is not yet
+  explained. The script now prints the flagged claim to tell judge strictness from a detail
+  the generator slipped in; that re-run is pending on quota.
 
 To finish: run the commands above on a key with a higher quota (a paid Groq tier removes
 the daily cap) or after the daily limits reset. `evaluate.ts` resumes from the cached results.
