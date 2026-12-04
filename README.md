@@ -297,6 +297,24 @@ were answered before the false-refusal check below was added, the remaining 106 
 Not covered: real-world documents, human-labelled questions, a stronger or paid judge,
 and repeated runs to measure run-to-run variance.
 
+### Test status (final run, on the latest code)
+
+| Check | Result |
+|---|---|
+| `npm run build` | passes, 8 routes |
+| `tsc`, `eslint` | clean |
+| `check-chunker`, `check-guards` (offline) | pass |
+| `check-refusal` (live judge) | pass |
+| `e2e-test` | 18 of 18 |
+| `pipeline-test --pages 30` | 17 of 17 |
+| `guards-test` | 12 of 12 (auth checks skipped: `APP_USER`/`APP_PASSWORD` unset; an earlier run with auth on passed 15 of 15) |
+
+These are pass/fail tests and all pass. The evals above are measurements, not pass/fail:
+`eval-verifier.ts` exits non-zero because it is not perfect (see Verifier above). One earlier
+`e2e-test` run failed a single check ("strict mode still answers document questions", the model
+answered "I don't know."); that is the false refusal the answerability check now catches, and
+the run on the final code passed.
+
 ## Troubleshooting
 
 **Error: API key error**
